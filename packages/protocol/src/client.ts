@@ -66,6 +66,7 @@ export const groupNames = {
   "server.project": "project",
   "server.umbrella": "umbrella",
   "server.supersession": "supersession",
+  "server.mail": "mail",
   "server.worktree": "worktree",
   "server.vcs": "vcs",
   "server.config": "config",

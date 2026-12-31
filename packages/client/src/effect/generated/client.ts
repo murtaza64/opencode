@@ -211,6 +211,10 @@ import type {
   SupersessionRequestOutput,
   SupersessionCancelInput,
   SupersessionCancelOutput,
+  MailListInput,
+  MailListOutput,
+  MailHandleInput,
+  MailHandleOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -1570,6 +1574,30 @@ const adaptGroupSupersession = (raw: RawClient["server.supersession"]) => ({
   cancel: EndpointSupersessionCancel(raw),
 })
 
+const EndpointMailList = (raw: RawClient["server.mail"]) => (input: MailListInput) =>
+  preserveEffect<MailListOutput>()(
+    raw["session.mail.list"]({ params: { sessionID: input["sessionID"] } }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const EndpointMailHandle = (raw: RawClient["server.mail"]) => (input: MailHandleInput) =>
+  preserveEffect<MailHandleOutput>()(
+    raw["session.mail.handle"]({
+      params: { sessionID: input["sessionID"], messageID: input["messageID"] },
+      payload: { disposition: input["disposition"], replyID: input["replyID"] },
+    }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const adaptGroupMail = (raw: RawClient["server.mail"]) => ({
+  list: EndpointMailList(raw),
+  handle: EndpointMailHandle(raw),
+})
+
 const EndpointFormList = (raw: RawClient["server.form"]) => (input?: FormListInput) =>
   preserveEffect<FormListOutput>()(
     raw["form.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
@@ -2649,6 +2677,7 @@ const adaptClient = (raw: RawClient) => {
     project: adaptGroupProject(raw["server.project"]),
     umbrella: adaptGroupUmbrella(raw["server.umbrella"]),
     supersession: adaptGroupSupersession(raw["server.supersession"]),
+    mail: adaptGroupMail(raw["server.mail"]),
     form: adaptGroupForm(raw["server.form"]),
     permission: adaptGroupPermission(raw["server.permission"]),
     file: adaptGroupFile(raw["server.fs"]),

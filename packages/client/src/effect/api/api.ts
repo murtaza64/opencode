@@ -2164,6 +2164,62 @@ export interface SupersessionApi<E = never> {
   readonly cancel: SupersessionCancelOperation<E>
 }
 
+export type MailListInput = { readonly sessionID: Session.ID }
+export type MailListOutput = ReadonlyArray<{
+  readonly messageID: SessionMessage.ID
+  readonly source: {
+    readonly type: "editspace-mail"
+    readonly id: string
+    readonly sender: string
+    readonly senderSession?: string | undefined
+    readonly recipient: string
+    readonly relationship?: string | undefined
+    readonly originRun?: string | undefined
+    readonly kind?: string | undefined
+    readonly in_reply_to?: string | undefined
+    readonly supersedes?: string | undefined
+  }
+  readonly state: "pending" | "promoted" | "presented" | "handled"
+  readonly timePresented?: number | undefined
+  readonly timeHandled?: number | undefined
+  readonly disposition?: "acknowledged" | "replied" | undefined
+  readonly replyID?: string | undefined
+}>
+export type MailListOperation<E = never> = (input: MailListInput) => Effect.Effect<MailListOutput, E>
+
+export type MailHandleInput = {
+  readonly sessionID: Session.ID
+  readonly messageID: SessionMessage.ID
+  readonly disposition: "acknowledged" | "replied"
+  readonly replyID?: string | undefined
+}
+export type MailHandleOutput = {
+  readonly messageID: SessionMessage.ID
+  readonly source: {
+    readonly type: "editspace-mail"
+    readonly id: string
+    readonly sender: string
+    readonly senderSession?: string | undefined
+    readonly recipient: string
+    readonly relationship?: string | undefined
+    readonly originRun?: string | undefined
+    readonly kind?: string | undefined
+    readonly in_reply_to?: string | undefined
+    readonly supersedes?: string | undefined
+  }
+  readonly state: "pending" | "promoted" | "presented" | "handled"
+  readonly timePresented?: number | undefined
+  readonly timeHandled?: number | undefined
+  readonly disposition?: "acknowledged" | "replied" | undefined
+  readonly replyID?: string | undefined
+}
+export type MailHandleOperation<E = never> = (input: MailHandleInput) => Effect.Effect<MailHandleOutput, E>
+
+export interface MailApi<E = never> {
+  readonly list: MailListOperation<E>
+  readonly handle: MailHandleOperation<E>
+}
+
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type FormListOutput = { readonly location: Location.PublicRef; readonly data: ReadonlyArray<Form.Info> }
 export type FormListOperation<E = never> = (input?: FormListInput) => Effect.Effect<FormListOutput, E>
@@ -3742,6 +3798,7 @@ export interface AppApi<E = never> {
   readonly project: ProjectApi<E>
   readonly umbrella: UmbrellaApi<E>
   readonly supersession: SupersessionApi<E>
+  readonly mail: MailApi<E>
   readonly form: FormApi<E>
   readonly permission: PermissionApi<E>
   readonly file: FileApi<E>

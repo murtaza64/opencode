@@ -10244,6 +10244,199 @@
         "summary": "Cancel pending handoff fence"
       }
     },
+    "/api/session/{sessionID}/mail": {
+      "get": {
+        "tags": ["mail"],
+        "operationId": "session.mail.list",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Session.MailItem"
+                      }
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Every peer mail sent to the session with its delivery state: mail already in the transcript in order, then mail still waiting in the inbox. A fenced session keeps its pending mail here for the successor's owner to re-send.",
+        "summary": "List peer mail"
+      }
+    },
+    "/api/session/{sessionID}/mail/{messageID}/handle": {
+      "post": {
+        "tags": ["mail"],
+        "operationId": "session.mail.handle",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "messageID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.Message.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Session.MailItem"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | MessageNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/MessageNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Record that the recipient acknowledged or replied to a mail in its transcript. Repeating the same answer returns the same receipt; a different answer fails with 409. Mail still waiting in the inbox cannot be handled.",
+        "summary": "Record how peer mail was handled",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "disposition": {
+                    "type": "string",
+                    "enum": ["acknowledged", "replied"]
+                  },
+                  "replyID": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["disposition"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/form": {
       "get": {
         "tags": ["form"],
@@ -30226,6 +30419,75 @@
         "required": ["id", "projectID", "cost", "tokens", "time", "location"],
         "additionalProperties": false
       },
+      "Session.MailItem": {
+        "type": "object",
+        "properties": {
+          "messageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Session.MailSource"
+          },
+          "state": {
+            "type": "string",
+            "enum": ["pending", "promoted", "presented", "handled"],
+            "description": "pending: waiting in the inbox. promoted: in the transcript, not yet sent to the model. presented: included in a model request. handled: the recipient's owner acknowledged or replied."
+          },
+          "timePresented": {
+            "type": "number"
+          },
+          "timeHandled": {
+            "type": "number"
+          },
+          "disposition": {
+            "type": "string",
+            "enum": ["acknowledged", "replied"]
+          },
+          "replyID": {
+            "type": "string"
+          }
+        },
+        "required": ["messageID", "source", "state"],
+        "additionalProperties": false
+      },
+      "Session.MailSource": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["editspace-mail"]
+          },
+          "id": {
+            "type": "string"
+          },
+          "sender": {
+            "type": "string"
+          },
+          "senderSession": {
+            "type": "string"
+          },
+          "recipient": {
+            "type": "string"
+          },
+          "relationship": {
+            "type": "string"
+          },
+          "originRun": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "in_reply_to": {
+            "type": "string"
+          },
+          "supersedes": {
+            "type": "string"
+          }
+        },
+        "required": ["type", "id", "sender", "recipient"],
+        "additionalProperties": false
+      },
       "Session.Message.AgentSelected": {
         "type": "object",
         "properties": {
@@ -39121,6 +39383,10 @@
     {
       "name": "supersession",
       "description": "Fork: session handoff fence."
+    },
+    {
+      "name": "mail",
+      "description": "Fork: peer agent mail receipts."
     },
     {
       "name": "form",

@@ -220,6 +220,25 @@ export const SessionSupersessionTable = sqliteTable("session_supersession", {
   time_committed: integer(),
 })
 
+// fork(agent-mail): delivery receipts for peer mail, one row per mail message once it has been
+// presented to the model. See session/mail.ts.
+export const SessionMailReceiptTable = sqliteTable(
+  "session_mail_receipt",
+  {
+    message_id: text().$type<SessionMessage.ID>().primaryKey(),
+    session_id: text()
+      .$type<Session.ID>()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    mail_id: text().notNull(),
+    time_presented: integer().notNull(),
+    time_handled: integer(),
+    disposition: text().$type<"acknowledged" | "replied">(),
+    reply_id: text(),
+  },
+  (table) => [index("session_mail_receipt_session_idx").on(table.session_id)],
+)
+
 export const ToolBlobTable = sqliteTable("tool_blob", {
   hash: text().primaryKey(),
   value: text({ mode: "json" }).notNull().$type<ToolDefinitionInput>(),

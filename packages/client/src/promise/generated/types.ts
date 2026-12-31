@@ -384,6 +384,19 @@ export type ProjectTime = { created: number; updated: number; active: number; ar
 
 export type UmbrellaMember = { directory: string; label: string; kind: "root" | "sidecar" | "lane" | "mirror" }
 
+export type SessionMailSource = {
+  type: "editspace-mail"
+  id: string
+  sender: string
+  senderSession?: string
+  recipient: string
+  relationship?: string
+  originRun?: string
+  kind?: string
+  in_reply_to?: string
+  supersedes?: string
+}
+
 export type PermissionID = string
 
 export type PermissionSource = { type: "tool"; messageID: string; id: string }
@@ -1120,6 +1133,16 @@ export type Project = {
   commands?: ProjectCommands
   time: ProjectTime
   sandboxes: Array<string>
+}
+
+export type SessionMailItem = {
+  messageID: SessionMessageID
+  source: SessionMailSource
+  state: "pending" | "promoted" | "presented" | "handled"
+  timePresented?: number
+  timeHandled?: number
+  disposition?: "acknowledged" | "replied"
+  replyID?: string
 }
 
 export type PermissionRequest = {
@@ -5146,6 +5169,19 @@ export type SupersessionRequestOutput = { data: SessionSupersession }["data"]
 export type SupersessionCancelInput = { readonly sessionID: string }
 
 export type SupersessionCancelOutput = void
+
+export type MailListInput = { readonly sessionID: string }
+
+export type MailListOutput = { data: Array<SessionMailItem> }["data"]
+
+export type MailHandleInput = {
+  readonly sessionID: string
+  readonly messageID: string
+  readonly disposition: "acknowledged" | "replied"
+  readonly replyID?: string | undefined
+}
+
+export type MailHandleOutput = { data: SessionMailItem }["data"]
 
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

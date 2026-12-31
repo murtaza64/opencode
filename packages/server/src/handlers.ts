@@ -30,6 +30,7 @@ import { CredentialHandler } from "./handlers/credential"
 import { ProjectHandler } from "./handlers/project"
 import { UmbrellaHandler } from "./handlers/umbrella"
 import { SupersessionHandler } from "./handlers/supersession"
+import { MailHandler } from "./handlers/mail"
 import { WorktreeHandler } from "./handlers/worktree"
 import { VcsHandler } from "./handlers/vcs"
 import { EventFeed } from "./event-feed"
@@ -59,6 +60,7 @@ export const handlers = Layer.mergeAll(
   ProjectHandler,
   UmbrellaHandler,
   SupersessionHandler,
+  MailHandler,
   FormHandler,
   PermissionHandler,
   FileSystemHandler,

@@ -17,6 +17,7 @@ import { extension } from "mime-types"
 import path from "path"
 import { fileURLToPath } from "url"
 import { Mime } from "../../mime.js"
+import { SessionMail } from "../mail.js"
 import { SessionMessage } from "../message.js"
 import { SessionCompactionBackground } from "../compaction-background.js"
 import { SessionCompactionSubagents } from "../compaction-subagents.js"
@@ -390,7 +391,12 @@ function toLLMMessage(
         }),
       ]
     case "user":
-      const content = userContent(message, paths)
+      // fork(agent-mail): peer mail reaches the model as lower-trust context, not as the user's words.
+      const mail = SessionMail.sourceOf(message.metadata)
+      const content = userContent(
+        mail === undefined ? message : { ...message, text: SessionMail.formatContext(mail, message.text) },
+        paths,
+      )
       if (content.length === 0) return []
       return [
         Message.make({

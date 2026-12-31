@@ -34,6 +34,7 @@ import { CredentialGroup } from "./groups/credential.js"
 import { ProjectGroup } from "./groups/project.js"
 import { UmbrellaGroup } from "./groups/umbrella.js"
 import { SupersessionGroup } from "./groups/supersession.js"
+import { MailGroup } from "./groups/mail.js"
 import { WorktreeGroup } from "./groups/worktree.js"
 import { VcsGroup } from "./groups/vcs.js"
 import { MigrationGroup } from "./groups/migration.js"
@@ -109,6 +110,7 @@ type ApiGroups<
   | typeof ProjectGroup
   | typeof UmbrellaGroup
   | typeof SupersessionGroup
+  | typeof MailGroup
   | LocationGroups<LocationId>
   | LocationGroup<LocationId, LocationService>
   | PtyGroups<LocationId, LocationService>
@@ -187,6 +189,7 @@ const makeApiFromGroup = <
     .add(ProjectGroup)
     .add(UmbrellaGroup)
     .add(SupersessionGroup)
+    .add(MailGroup)
     .add(makeFormGroup(locationMiddleware))
     .add(makePermissionGroup(locationMiddleware, sessionLocationMiddleware))
     .add(FileSystemGroup.middleware(locationMiddleware))

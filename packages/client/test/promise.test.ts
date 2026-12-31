@@ -20,6 +20,7 @@ test("exposes every standard HTTP API group", () => {
     "project",
     "umbrella",
     "supersession",
+    "mail",
     "form",
     "permission",
     "file",

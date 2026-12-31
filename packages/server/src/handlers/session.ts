@@ -1,5 +1,6 @@
 import { FileSystem } from "@opencode/core/filesystem"
 import { Instance } from "@opencode/core/instance/service"
+import { SessionMail } from "@opencode/core/session/mail"
 import { Session } from "@opencode/core/session"
 import { SessionAsset } from "@opencode/core/session/asset"
 import { Flag } from "@opencode/core/flag"
@@ -393,6 +394,15 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.prompt",
         Effect.fnUntraced(function* (ctx) {
+          // fork(agent-mail): a mail source that does not decode would silently reach the model as the user's words.
+          if (
+            ctx.payload.metadata?.[SessionMail.METADATA_KEY] !== undefined &&
+            SessionMail.sourceOf(ctx.payload.metadata) === undefined
+          )
+            return yield* new InvalidRequestError({
+              message: `metadata.${SessionMail.METADATA_KEY} is not a valid mail source`,
+              field: "metadata",
+            })
           return {
             data: yield* session
               .prompt({

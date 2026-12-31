@@ -207,6 +207,10 @@ import type {
   SupersessionRequestOutput,
   SupersessionCancelInput,
   SupersessionCancelOutput,
+  MailListInput,
+  MailListOutput,
+  MailHandleInput,
+  MailHandleOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -2876,6 +2880,31 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ),
+    },
+    mail: {
+      list: (input: MailListInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MailListOutput }>(
+          {
+            method: "GET",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/mail`,
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      handle: (input: MailHandleInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MailHandleOutput }>(
+          {
+            method: "POST",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/mail/${encodeURIComponent(input.messageID)}/handle`,
+            body: { disposition: input["disposition"], replyID: input["replyID"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
     },
     form: {
       list: (input?: FormListInput, requestOptions?: RequestOptions) =>
