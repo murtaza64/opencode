@@ -34,6 +34,9 @@ const AgentSchema = Schema.StructWithRest(
     steps: Schema.optional(PositiveInt).annotate({
       description: "Maximum number of agentic iterations before forcing text-only response",
     }),
+    // fork(agent-settings)
+    instructions_exclude: Schema.optional(Schema.Array(Schema.String)),
+    compaction_threshold: Schema.optional(PositiveInt),
     maxSteps: Schema.optional(PositiveInt).annotate({ description: "@deprecated Use 'steps' field instead." }),
     permission: Schema.optional(ConfigPermissionV1.Info),
   }),

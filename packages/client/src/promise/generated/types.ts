@@ -3034,6 +3034,8 @@ export type ConfigEntry =
             hidden?: boolean
             color?: string
             steps?: number
+            instructions_exclude?: Array<string>
+            compaction_threshold?: number
             disabled?: boolean
             permissions?: PermissionRuleset
           }
@@ -3378,6 +3380,8 @@ export type AgentInfo = {
   hidden: boolean
   color?: AgentColor
   steps?: number
+  instructionsExclude?: Array<string>
+  compactionThreshold?: number
   permissions: PermissionRuleset
 }
 

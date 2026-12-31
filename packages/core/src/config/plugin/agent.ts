@@ -97,6 +97,10 @@ export const Plugin = define({
             if (item.hidden !== undefined) agent.hidden = item.hidden
             if (item.color !== undefined) agent.color = item.color
             if (item.steps !== undefined) agent.steps = item.steps
+            // fork(agent-settings): expand ~/ once for both discovery and cwd instructions.
+            if (item.instructions_exclude !== undefined)
+              agent.instructionsExclude = item.instructions_exclude.map((pattern) => FSUtil.expandHome(pattern, global.home))
+            if (item.compaction_threshold !== undefined) agent.compactionThreshold = item.compaction_threshold
             if (item.permissions !== undefined) {
               agent.permissions.push(...expandPermissions(item.permissions, global.home))
             }

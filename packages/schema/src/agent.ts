@@ -40,6 +40,9 @@ export const Info = Schema.Struct({
   hidden: Schema.Boolean,
   color: Color.pipe(optional),
   steps: PositiveInt.pipe(optional),
+  // fork(agent-settings)
+  instructionsExclude: Schema.String.pipe(Schema.Array, optional),
+  compactionThreshold: PositiveInt.pipe(optional),
   permissions: Permission.Ruleset,
 })
   .annotate({ identifier: "Agent.Info" })

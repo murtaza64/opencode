@@ -22,6 +22,9 @@ export class Info extends Schema.Class<Info>("Config.Agent")({
     optional,
   ),
   steps: PositiveInt.pipe(optional),
+  // fork(agent-settings)
+  instructions_exclude: Schema.String.pipe(Schema.Array, optional),
+  compaction_threshold: PositiveInt.pipe(optional),
   disabled: Schema.Boolean.pipe(optional),
   permissions: Permission.Ruleset.pipe(optional),
 }) {}

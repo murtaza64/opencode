@@ -8,6 +8,13 @@ import { Bus } from "./bus.js"
 import { Instructions } from "./instructions/index.js"
 import { State } from "./state.js"
 
+// fork(agent-settings)
+import { Wildcard } from "./util/wildcard.js"
+
+export function included(files: readonly File[], exclude?: readonly string[]) {
+  return exclude?.length ? files.filter((file) => !exclude.some((pattern) => Wildcard.match(file.path, pattern))) : files
+}
+
 export class File extends Schema.Class<File>("InstructionDiscovery.File")({
   // An absolute file path, or the URL of a configured remote instruction.
   path: Schema.String,
@@ -44,7 +51,7 @@ export interface Interface extends State.Transformable<Editor> {
   // Read CLAUDE.md where no AGENTS.md exists, and ~/.claude/CLAUDE.md when the global AGENTS.md is missing.
   readonly claude: boolean
   readonly list: () => Effect.Effect<File[] | Instructions.Unavailable>
-  readonly load: () => Effect.Effect<Instructions.List>
+  readonly load: (exclude?: readonly string[]) => Effect.Effect<Instructions.List> // fork(agent-settings)
 }
 
 export const Options = Schema.Struct({
@@ -106,10 +113,12 @@ export const layer = (options?: Options) =>
         transform: state.transform,
         reload: state.reload,
         list,
-        load: Effect.fn("InstructionDiscovery.load")(function* () {
+        // fork(agent-settings): filter per selection, never mutate shared discovery.
+        load: Effect.fn("InstructionDiscovery.load")(function* (exclude?: readonly string[]) {
           const files = yield* list()
           if (!Array.isArray(files)) return source(files)
-          return source(files.length === 0 ? Instructions.removed : files)
+          const visible = included(files, exclude)
+          return source(visible.length === 0 ? Instructions.removed : visible)
         }),
       })
     }),

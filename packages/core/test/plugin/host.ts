@@ -527,6 +527,8 @@ function agentInfo(value: Agent.Info) {
       headers: { ...value.request.headers },
       body: { ...value.request.body },
     },
+    // fork(agent-settings): expose mutable copies to plugin editors.
+    instructionsExclude: value.instructionsExclude?.slice(),
     permissions: value.permissions.map((permission) => ({ ...permission })),
   }
 }

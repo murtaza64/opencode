@@ -495,6 +495,8 @@ export const layer = Layer.effect(
       // An encrypted native window estimates as nothing, so wait for a response to measure it.
       const measured = messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       if (measured < messages.findLastIndex(SessionHistory.isNativeCompaction)) return false
+      // fork(agent-settings): never raise the model ceiling.
+      if (growthDue(context)) return true
       return total(estimate ?? estimatePrompt(context)) >= ceiling
     }
 
@@ -1066,6 +1068,21 @@ const DURATION_UNITS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000
 const cacheLifetime = (ttl: string | undefined) => {
   const match = ttl?.match(/^(\d+)(ms|s|m|h|d)$/)
   return match ? Number(match[1]) * DURATION_UNITS[match[2] as keyof typeof DURATION_UNITS] : CACHE_LIFETIME
+}
+
+// fork(agent-settings): retained messages follow the summary in replay order but predate it.
+export function growthDue(context: SessionContext.Loaded) {
+  const threshold = context.agent.info.compactionThreshold
+  if (!threshold || !context.model.limit.context) return false
+  const boundary = previousCompaction(context.messages)?.time.created.epochMilliseconds
+  const count = (message: SessionMessage.Info) => {
+    if (message.type !== "assistant" || !message.tokens || !hasMeasuredPrompt(message, context.model.ref)) return
+    if (boundary !== undefined && message.time.created.epochMilliseconds <= boundary) return
+    return promptTokens(message.tokens) + message.tokens.output + message.tokens.reasoning
+  }
+  const first = context.messages.find((message) => count(message) !== undefined)
+  const last = context.messages.findLast((message) => count(message) !== undefined)
+  return !!first && !!last && (count(last) ?? 0) - (count(first) ?? 0) >= threshold
 }
 
 /** History loads from the latest completed compaction, so a previous one is always the first message. */

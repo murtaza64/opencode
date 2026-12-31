@@ -56,6 +56,9 @@ export function migrateAgent(info: ConfigAgentV1.Info) {
       hidden: info.hidden,
       color: info.color === undefined ? undefined : info.color.startsWith("#") ? info.color : "#aaaaaa",
       steps: info.steps,
+      // fork(agent-settings)
+      instructions_exclude: info.instructions_exclude,
+      compaction_threshold: info.compaction_threshold,
       disabled: info.disable,
       permissions: permissions(info.permission),
     }),
