@@ -1342,6 +1342,16 @@ const layer = Layer.effect(
             yield* sessions.updateMessage(msg)
           })
 
+          // A turn that fails before or during its step (tool resolution, a defect) records the failure on its
+          // assistant message; otherwise the transcript shows an empty, never-completed reply and no error.
+          const finalizeFailedAssistant = <E>(cause: Cause.Cause<E>) =>
+            Effect.gen(function* () {
+              if (msg.time.completed || Cause.hasInterruptsOnly(cause)) return
+              msg.error ??= MessageV2.fromError(Cause.squash(cause), { providerID: msg.providerID })
+              msg.time.completed = Date.now()
+              yield* sessions.updateMessage(msg)
+            })
+
           const prepareStart = performance.now()
           const handle = yield* processor
             .create({
@@ -1350,7 +1360,7 @@ const layer = Layer.effect(
               model,
               base,
             })
-            .pipe(Effect.onInterrupt(() => finalizeInterruptedAssistant))
+            .pipe(Effect.onInterrupt(() => finalizeInterruptedAssistant), Effect.onError(finalizeFailedAssistant))
           const snapshotEnd = performance.now()
 
           const outcome: "break" | "continue" = yield* Effect.gen(function* () {
@@ -1495,6 +1505,7 @@ const layer = Layer.effect(
           }).pipe(
             Effect.ensuring(instruction.clear(handle.message.id)),
             Effect.onInterrupt(() => finalizeInterruptedAssistant),
+            Effect.onError(finalizeFailedAssistant),
           )
           if (outcome === "break") break
           boundary = true

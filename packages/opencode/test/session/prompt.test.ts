@@ -1457,6 +1457,34 @@ raceNoLLMServer.instance(
 )
 
 noLLMServer.instance(
+  "a turn that fails while resolving tools records the error on its assistant message",
+  () =>
+    Effect.gen(function* () {
+      const registry: { -readonly [K in keyof ToolRegistry.Interface]: ToolRegistry.Interface[K] } =
+        yield* ToolRegistry.Service
+      const original = registry.tools
+      registry.tools = () => Effect.die(new Error("tool resolution exploded"))
+      yield* Effect.addFinalizer(() => Effect.sync(() => void (registry.tools = original)))
+
+      const { prompt, chat } = yield* boot()
+      yield* user(chat.id, "hello")
+
+      const exit = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.exit)
+      expect(Exit.isSuccess(exit)).toBe(false)
+
+      const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
+      const reply = msgs.findLast((item) => item.info.role === "assistant")
+      expect(reply?.info.role).toBe("assistant")
+      if (!reply || reply.info.role !== "assistant") return
+      expect(reply.info.time.completed).toBeDefined()
+      expect(reply.info.error).toBeDefined()
+      expect(JSON.stringify(reply.info.error)).toContain("tool resolution exploded")
+    }),
+  { config: cfg },
+  10_000,
+)
+
+noLLMServer.instance(
   "cancel finalizes subtask tool state",
   () =>
     Effect.gen(function* () {

@@ -193,7 +193,16 @@ const layer = Layer.effect(
           const namespace = path.basename(match, path.extname(match))
           // `match` is an absolute filesystem path from `Glob.scanSync(..., { absolute: true })`.
           // Import it as `file://` so Node on Windows accepts the dynamic import.
-          const mod = yield* Effect.promise(() => import(pathToFileURL(match).href))
+          // One project tool that cannot load (a missing package, an API from another opencode version) is
+          // skipped with a warning; it must not fail tool resolution, and with it every turn in this directory.
+          const mod = yield* Effect.tryPromise(() => import(pathToFileURL(match).href)).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("skipping project tool that failed to load", { path: match, error: String(error.cause ?? error) }).pipe(
+                Effect.as(undefined),
+              ),
+            ),
+          )
+          if (!mod) continue
           for (const [id, def] of Object.entries(mod)) {
             if (!isPluginTool(def)) continue
             custom.push(fromPlugin(id === "default" ? namespace : `${namespace}_${id}`, def))
