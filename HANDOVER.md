@@ -5,8 +5,8 @@ in this workspace unless it says otherwise.
 
 ## What this workspace is
 
-- A jj workspace (`v2-port`) of the repo at `~/opencode`, checked out at
-  `~/opencode-v2-port`. Use `jj` here, not `git`.
+- Continuation: jj lane `v2-port-handover`, based on `v2-port` at `mntts`.
+  Use `jj` here, not `git`.
 - It sits on `dev@upstream` (anomalyco/opencode `dev`, commit `7daf7e7199`,
   2026-12-31). Upstream's `v2` branch is fully merged into `dev`, so `dev` is
   the v2 mainline.
@@ -38,7 +38,7 @@ Decisions Murtaza made along the way:
 
 ## What is ported
 
-Five changes on top of `dev@upstream`, oldest first (`jj log -r 'dev@upstream..@'`):
+Changes on top of `dev@upstream`, oldest first (`jj log -r 'dev@upstream..@'`):
 
 | Change | What it is |
 |---|---|
@@ -46,7 +46,12 @@ Five changes on top of `dev@upstream`, oldest first (`jj log -r 'dev@upstream..@
 | `zmptqsyqwlus` umbrella session listing | `GET /api/umbrella/session?directory=`. Core: `packages/core/src/fork/umbrella.ts`, `SessionStore.listUnder`. |
 | `spokkuovutvv` session supersession fence | `GET/POST/DELETE /api/session/:sessionID/supersede`. Core: `packages/core/src/session/supersession.ts`, hooks in `session/session.ts` (`open`) and `session/execution.ts` (`started`, `settled`). |
 | `yomosmklnwrw` sourced agent mail | Mail is `POST /api/session/:sessionID/prompt` with `metadata.editspace_mail`. Receipts: `GET /api/session/:sessionID/mail`, `POST .../mail/:messageID/handle`. Core: `packages/core/src/session/mail.ts`, hooks in `runner/to-llm-message.ts` and `runner/llm.ts`. |
-| `mnttsonqxppq` this note | |
+| `mnttsonqxppq` original handover | |
+| `ksozs` palette | Duplicate of `vkwmu` (`0bef04e546`): `palette/artifacts` tracks wal-palette/1 scheme, not role values or revisions. |
+| `vupww` agent settings | `a1fc1ebe6c`: `agents.<id>.instructions_exclude` and `compaction_threshold`, also accepted by v1 config migration. |
+| `pvmyk` media | `3211dd4377`: `experimental.recent_media` replaces images/PDFs before the last two user prompts with text during replay. |
+| `sollq` consecutive prompts | `2469270d1e`: `experimental.separate_prompts` prepends a stored UTC timestamp to each subsequent consecutive user prompt. |
+| `wlokn` continuation notes | Triage and checks below. |
 
 Every seam in an upstream file is marked with a `fork(<feature>)` comment;
 `grep -rn 'fork(' packages/*/src` lists them.
@@ -56,6 +61,10 @@ Checked and found unnecessary on v2: the fork's PNG metadata fix
 `zTXt`/`iTXt`/`iCCP` chunks, including corrupt and 64 MB ones.
 
 ### Behaviour that differs from the fork
+
+- Both replay flags require explicit opt-in (e.g. `OPENCODE_FLAGS=recent_media,separate_prompts`). Unconditional changes broke runner expectations for steering, instruction updates and media retries. Keep defaults until testing those flows with the flags enabled. Adjacent steers count as separate prompts.
+- Exclusions match absolute paths (`~/` expands) and URLs after shared discovery, including cwd guidance. They do not prevent fetching, explicit reads or retention of previously sent text.
+- Threshold compares first and latest successful measured assistant token totals for the current provider after the last summary, excluding retained pre-summary messages. The model ceiling and auto-off switch still apply. Background precomputation uses the normal ceiling. Provider switches and native compactions need end-to-end checks.
 
 - Umbrella: when umbrella roots nest, the innermost wins (the fork took the
   first in the file). `%` and `_` in paths match literally.
@@ -87,28 +96,17 @@ Checked and found unnecessary on v2: the fork's PNG metadata fix
 
 ## What is left, in order
 
-1. **Palette/artifacts system context source** (`0bef04e546`). Being tried
-   separately by the "Agent message passing system" session with Electric
-   Sheep in another copy of the port. Do not start it here without checking
-   with Murtaza.
-2. **Agent settings `instructions_exclude` and `compaction_threshold`**
-   (`a1fc1ebe6c`). No counterpart found in v2 by search.
-3. **Groups not yet compared with v2.** Upstream has code in the same areas;
-   each needs reading before deciding port, drop or adapt:
-   - restart continuation, operator recover, Nudge, retry from the durable
-     boundary (`c515d18f54`, `c42b600d9b`, `40209bff83`, `139bba9ce6` and
-     their follow-ups). Upstream has `session/execution/restart.ts` and an
-     unmerged `retry-failed-turn` branch.
-   - usage rollups, daily spend and top sessions (`43e137bd9a` onwards);
-     upstream has a usage route group.
-   - daemon diagnostics snapshot and CPU profile (`86039da30b`); upstream has
-     a debug route group.
-   - calling one allowlisted MCP tool without a model turn (`9ac1cce03a`).
-   - OpenRouter Auto reasoning isolation (`ce50e631bf`, `99e87fcd1e`).
-   - auto-archive after seven idle days (`736986984c`).
-   - smaller prompt-shaping fixes from 2026-11-20 (compact skills list, media
-     only for the last two user turns, consecutive user messages kept
-     separate, the `mcp_servers` tool, lean message pages).
+1. Palette: ported.
+2. Agent settings: ported.
+3. **Triage recommendations for Murtaza** (source comparison only for deferred work):
+   - **Keep v2 startup recovery** (`session/execution/restart.ts`): claimed executions have bounded resume attempts and job-specific cleanup. Drop a second restart driver (`c515d18f54`, `7c5e466a7e`, `681e721f8c`). Check uncertain tool outcomes before relying on automatic continuation.
+   - **Adapt operator controls first if needed at switch-over.** Recovery (`c42b600d9b`, `65bf246855`, `cb1af2829d`, `2f73169ed8`) must close unknown effects under coordinator ownership, optionally without running or consuming pending input. Interrupt/resume does not implement that. Nudge (`40209bff83`, `0d4fc7099e`) needs durable refusal and request-body conflict records; synthetic inbox IDs alone are first-write-wins. For retry (`139bba9ce6`), compare `retry-failed-turn` before adding a failed-message boundary check; never resubmit the original prompt blindly.
+   - **Adapt spend** (`43e137bd9a`, `b0055ea8f0`, `7deddd9fa2`) if daily/top-session reporting remains required. `usage.limits` reports provider limits. Build from v2 usage events, including compaction; preserve origin-only cutoffs, unpriced/incomplete markers and bounded backfill. Confirm cross-host accounting requirements first.
+   - **Defer diagnostics** (`86039da30b`). Debug exposes heap dump and location inspection/eviction. Request and SQL timing require new instrumentation; preserve token gating and a single bounded inspector profile if needed.
+   - **Adapt MCP only for confirmed callers.** App calls and connect/disconnect exist; they do not supply the exact configured server/tool allowlist (`9ac1cce03a`). Keep direct calls default-deny. Model-driven activation (`86ca53edb8`) separately needs disabled-server discovery, permission and human OAuth; prefer explicit connect meanwhile.
+   - **Defer OpenRouter Auto** (`ce50e631bf`, `99e87fcd1e`). `runner/to-llm-message.ts` checks model/account identity; `ai/src/protocols/openai-chat.ts` replays structured details. One Auto ID may hide mixed signed formats. Reproduce with mixed-format fixtures before changing both AI implementations; Rust verification unavailable.
+   - **Defer seven-day archive** (`736986984c`). V2 exposes archive state, not the fork's idle sweep. Confirm retention policy before adding scheduled writes; recheck descendants, pending inbox, failed steps and running jobs at archive time.
+   - **Drop compact skill list** (`04cc4b0d09`, `4886305d4f`): `skill/instructions.ts` already omits paths and empty lists. Keep denied names hidden unless disclosure is requested. **Use v2 media refs** (`experimental-media-uri`, `messagesWithRefs`) instead of raw part routes (`d6fd3f203f`); tool-output omission and per-part expansion remain separate client requirements.
 4. **Performance.** The fork's v1 runner and instance work (bounded history
    reads, instance eviction, listing without bootstrap, reader and writer
    workers) targets code that no longer exists. Measure v2 first.
@@ -139,7 +137,7 @@ cd ~/opencode && git log --no-merges --reverse --format='%h %ad %s' --date=short
 Bun 1.4.5 was used (`packageManager` asks for 1.4.4).
 
 ```
-cd ~/opencode-v2-port
+# From this lane's checkout
 bun install
 
 # per package: schema, protocol, core, server, client
@@ -172,6 +170,12 @@ shows up as a `Request<"Requires", ...>` type error in every server test.
 
 jj discipline used so far: one change per feature, described as you go
 (`jj new -m "<type>(<scope>): ..."`).
+
+### Continuation results (2026-12-31, `sollq`)
+
+- All five typechecks clean. Tests: schema 112 pass, protocol 18 pass, client 337 pass, core 9,559 pass / 36 skip, server 306 pass / 1 skip / the same two upstream timeouts below.
+- Core/server: use `TMPDIR` outside the repo, include `/usr/sbin:/sbin` in PATH for `lsof`, unset `OPENCODE_DB` and `OPENCODE_URL`. Lane defaults caused unrelated project/config discovery and tool failures.
+- Palette suite: 5 pass. Bun probes checked config conversion, wildcard exclusion, threshold boundary/reset, replay with flags off/on. Full suites used default flags. No live model or switch-over checks. Protocol and TS client regenerated; Rust skipped.
 
 ### Results at handover (2026-12-31, on the mail change)
 
