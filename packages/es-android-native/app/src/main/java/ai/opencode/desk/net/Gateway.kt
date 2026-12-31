@@ -103,7 +103,8 @@ class Gateway private constructor(private val prefs: android.content.SharedPrefe
 
     private fun Request.Builder.write(path: String) = apply {
         header("Origin", origin)
-        if (path.startsWith("/es/api/attention")) header("X-Attention-CSRF", "1")
+        // Pin writes cross the same operator + CSRF boundary as attention answers (#268).
+        if (path.startsWith("/es/api/attention") || path.startsWith("/es/api/pins")) header("X-Attention-CSRF", "1")
     }
 
     suspend fun pair(code: String): Boolean = withContext(Dispatchers.IO) {
@@ -138,8 +139,12 @@ class Gateway private constructor(private val prefs: android.content.SharedPrefe
         execute(Request.Builder().url(url(path, query)).write(path).post(body.toRequestBody(JSON)).build()).body
     }
 
-    suspend fun delete(path: String, query: Map<String, String?> = emptyMap()): String = withContext(Dispatchers.IO) {
-        execute(Request.Builder().url(url(path, query)).write(path).delete().build()).body
+    suspend fun delete(path: String, query: Map<String, String?> = emptyMap(), body: String? = null): String = withContext(Dispatchers.IO) {
+        execute(Request.Builder().url(url(path, query)).write(path).delete(body?.toRequestBody(JSON)).build()).body
+    }
+
+    suspend fun send(method: String, path: String, body: String): String = withContext(Dispatchers.IO) {
+        execute(Request.Builder().url(url(path)).write(path).method(method, body.toRequestBody(JSON)).build()).body
     }
 
     // Full response for a same-origin GET/HEAD the surface WebView asked for; the token and

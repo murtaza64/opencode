@@ -57,8 +57,10 @@ object Pins {
             if (agent == null) PinView(pin, pin.lane, "unavailable", "lane not in ${pin.editspace} right now", null, 0)
             else PinView(pin, agent.title, agent.status, agent.activity, agent.key, agent.activityAt)
         } else {
-            val agent = agents.firstOrNull { it.editspace == pin.editspace && it.lane.isBlank() && it.session?.id == pin.sessionID }
-            val session = agent?.session ?: sessions[pin.editspace].orEmpty().firstOrNull { it.id == pin.sessionID }
+            // A synced session pin may not know its editspace (refs carry only the id): search them all.
+            val anywhere = pin.editspace.isBlank()
+            val agent = agents.firstOrNull { (anywhere || it.editspace == pin.editspace) && it.lane.isBlank() && it.session?.id == pin.sessionID }
+            val session = agent?.session ?: (if (anywhere) sessions.values.flatten() else sessions[pin.editspace].orEmpty()).firstOrNull { it.id == pin.sessionID }
             if (session == null) PinView(pin, pin.sessionID.orEmpty(), "unavailable", "session not in ${pin.editspace} right now", null, 0)
             else PinView(pin, session.title, if (session.live == "busy") "busy" else "idle", agent?.activity ?: session.title, agent?.key, session.updated.toLong())
         }

@@ -61,6 +61,23 @@ class Api(val gateway: Gateway) {
     suspend fun currentWork(sessionID: String, directory: String): CurrentWork =
         parse(gateway.get("/es/api/current-work", mapOf("session_id" to sessionID, "directory" to directory)))
 
+    // ---- shared pins (#268) ----
+    suspend fun pins(since: Long? = null): ai.opencode.desk.PinSync.Listing = parse(gateway.get("/es/api/pins", mapOf("since" to since?.toString())))
+    // kind: pin (PUT) / unpin (DELETE) / order (PATCH …/order). `op` is fixed per change so a retry is the same op.
+    suspend fun pinWrite(kind: String, ref: String, op: String, at: Long, order: Double? = null, migrate: Boolean = false): ai.opencode.desk.PinSync.WriteResult {
+        val body = buildJsonObject {
+            put("op", op); put("at", at)
+            if (order != null) put("order", order)
+            if (migrate) put("migrate", true)
+        }.toString()
+        val text = when (kind) {
+            "pin" -> gateway.send("PUT", "/es/api/pins/$ref", body)
+            "unpin" -> gateway.delete("/es/api/pins/$ref", body = body)
+            else -> gateway.send("PATCH", "/es/api/pins/$ref/order", body)
+        }
+        return parse(text)
+    }
+
     // ---- surfaces (read-only) ----
     suspend fun surfaces(): SurfacesResponse = parse(gateway.get("/es/api/surfaces"))
     suspend fun surfaceAddress(id: String): SurfaceAddress = parse(gateway.get("/__es/surface/$id"))

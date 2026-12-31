@@ -150,6 +150,7 @@ class DeskStore(app: Application) : AndroidViewModel(app) {
                 remoteStates[key] = loaded.mapNotNull { (n, st) -> st?.let { n to it } }.toMap()
                 openList.await()?.let { list -> remoteOpen[key] = list.records.map { it.copy(origin = origin) } }
                 boards.await()?.let { remoteSurfaces[key] = it }
+                syncPins(origin)
                 info.await()?.let { hi ->
                     val self = prefs.getString("host.self:$key", null) ?: hi.self
                     hostInfos[key] = if (self != null) hi.copy(self = self) else hi
@@ -297,7 +298,7 @@ class DeskStore(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString("finder.lastSent", ai.opencode.desk.net.json.encodeToString(stampSerializer, lastSent)).apply()
     }
     val signals: Finder.Signals get() = Finder.Signals(
-        pinned = pins.mapNotNull { pin -> agents.firstOrNull { it.pin == pin }?.key }.toSet(),
+        pinned = pins.mapNotNull { pin -> agents.firstOrNull { it.pin == pin || (PinSync.ref(pin) != null && PinSync.ref(it.pin) == PinSync.ref(pin) && it.origin.let { o -> o.isBlank() || DeskPointers.normalize(o) == DeskPointers.normalize(gateway.origin) }) }?.key }.toSet(),
         needsYou = open.mapNotNull { rec -> agents.firstOrNull { it.editspace == rec.editspace && it.lane == rec.lane }?.key }.toSet(),
         lastSent = lastSent,
         opened = opened,
@@ -440,6 +441,7 @@ class DeskStore(app: Application) : AndroidViewModel(app) {
                 val requests = runCatching { api.notifications().notifications }.onFailure { notificationsError = it.message }.getOrDefault(emptyList())
                 reconcileNotifications(attention.records + snoozedList.await().records + historyList.await().records, requests)
                 agents = deriveAgents()
+                syncPins(gateway.origin)
             }
             updatedAt = System.currentTimeMillis()
             lastError = null
@@ -698,15 +700,79 @@ class DeskStore(app: Application) : AndroidViewModel(app) {
         outbox[sessionID].orEmpty().firstOrNull { it.messageID == messageID }?.let { storedImages(it.requestID) }.orEmpty()
 
     // ---- pins ----
+    // A host with a shared pin store (#268) owns its pins: reads are its listing, writes go to it
+    // only. A host without the route keeps the phone-local list, as before.
+    private val pinHosts = HashMap<String, PinSync.Host>()
+    private fun pinHost(key: String): PinSync.Host = pinHosts.getOrPut(key) {
+        prefs.getString("pinsync:$key", null)?.let { runCatching { ai.opencode.desk.net.json.decodeFromString(PinSync.Host.serializer(), it) }.getOrNull() } ?: PinSync.Host()
+    }
+    private fun savePinHost(key: String, host: PinSync.Host) {
+        pinHosts[key] = host
+        prefs.edit().putString("pinsync:$key", ai.opencode.desk.net.json.encodeToString(PinSync.Host.serializer(), host)).apply()
+    }
+    fun pinsShared(origin: String): Boolean = pinHost(DeskPointers.normalize(origin)).supported == true
+
+    private fun editspaceOf(origin: String, sessionID: String): String? {
+        val key = DeskPointers.normalize(origin)
+        val byEs = if (key == DeskPointers.normalize(gateway.origin)) states.toMap() else remoteStates[key].orEmpty()
+        return byEs.entries.firstOrNull { (_, st) -> st.sessions.any { it.id == sessionID } || st.threads.any { t -> t.sessions.any { it.id == sessionID } } }?.key
+    }
+
+    // Shows one host's pins: its shared listing when it has one (last read kept while offline), else local.
+    private fun publishPins(origin: String) {
+        val key = DeskPointers.normalize(origin)
+        val host = pinHost(key)
+        val list = if (host.supported == true) PinSync.ordered(host.pins.values).mapNotNull { PinSync.pin(it.ref) { id -> editspaceOf(origin, id) } } else pinStore.list(origin)
+        if (key == DeskPointers.normalize(gateway.origin)) pins = list else remotePins[key] = list
+    }
+
+    suspend fun syncPins(origin: String) {
+        val key = DeskPointers.normalize(origin)
+        val remote = apiFor(origin)
+        val before = pinHost(key)
+        val since = before.rev.takeIf { before.supported == true }
+        var host = try {
+            PinSync.apply(before, remote.pins(since), since, System.currentTimeMillis())
+        } catch (cancelled: CancellationException) { throw cancelled
+        } catch (error: GatewayError) {
+            if (PinSync.unsupported(error.code)) { savePinHost(key, before.copy(supported = false)); publishPins(origin) }
+            return
+        } catch (error: Exception) { publishPins(origin); return }
+        // One-time import of this host's phone-local pins; local copies stay as the fallback.
+        val plan = PinSync.importPlan(pinStore.list(origin), host)
+        if (host.supported == true && !host.imported) {
+            val ok = runCatching { if (plan.isNotEmpty()) asOperator(origin) { plan.forEach { ref -> remote.pinWrite("pin", ref, PinSync.op(), System.currentTimeMillis(), migrate = true) } } }.isSuccess
+            if (ok) host = runCatching { PinSync.apply(host, remote.pins(host.rev), host.rev, System.currentTimeMillis()) }.getOrDefault(host).copy(imported = true)
+        }
+        savePinHost(key, host)
+        publishPins(origin)
+    }
+
     fun togglePin(pin: Pin, origin: String = gateway.origin) {
         val key = DeskPointers.normalize(origin)
-        if (key == DeskPointers.normalize(gateway.origin)) { pins = pinStore.toggle(origin, pin); return }
-        remotePins[key] = pinStore.toggle(origin, pin)
+        val ref = PinSync.ref(pin)
+        val host = pinHost(key)
+        if (host.supported != true || ref == null) {
+            if (key == DeskPointers.normalize(gateway.origin)) pins = pinStore.toggle(origin, pin) else remotePins[key] = pinStore.toggle(origin, pin)
+            return
+        }
+        // Optimistic: show it now, write to the owning host, re-read on any failure.
+        val now = System.currentTimeMillis()
+        val pinning = ref !in host.pins
+        savePinHost(key, host.copy(pins = if (pinning) host.pins + (ref to PinSync.Entry(ref, now)) else host.pins - ref))
+        publishPins(origin)
+        val op = PinSync.op()
+        viewModelScope.launch {
+            runCatching { asOperator(origin) { apiFor(origin).pinWrite(if (pinning) "pin" else "unpin", ref, op, now) } }
+                .onFailure { Log.w("Desk", "pin write failed: ${it.message}") }
+            syncPins(origin)
+        }
     }
     fun pinned(pin: Pin, origin: String = gateway.origin): Boolean {
         val key = DeskPointers.normalize(origin)
         val list = if (key == DeskPointers.normalize(gateway.origin)) pins else remotePins[key] ?: pinStore.list(origin).also { remotePins[key] = it }
-        return list.any { it.key == pin.key }
+        val ref = PinSync.ref(pin)
+        return list.any { it.key == pin.key || (ref != null && PinSync.ref(it) == ref) }
     }
     val remotePins = mutableStateMapOf<String, List<Pin>>()
     // Pinned rows of every saved host; each host's pins resolve against that host's rows only.
