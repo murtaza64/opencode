@@ -28,7 +28,11 @@ data class Surface(
     val requested_in: String? = null,
     val seen: Boolean? = null,
     val seen_at: Long? = null,
+    // The saved origin this record was read from (not part of the wire shape). Every open of it goes there.
+    @kotlinx.serialization.Transient val origin: String = "",
 ) {
+    // Host-qualified identity (#259): the same id on two hosts is two reports.
+    val key get() = Reports.key(origin, id)
     val deliverable get() = purpose == "deliverable"
     // Deliverables carry `seen`; a false value means this revision has not been opened on the operator UI.
     val unseen get() = deliverable && seen == false
@@ -90,5 +94,47 @@ object SurfacePolicy {
         if (!target.encodedPath.startsWith(scope.prefix)) return Intercept.Refuse("outside the surface")
         if (!hasToken) return Intercept.PassThrough
         return if (method == "GET" || method == "HEAD") Intercept.Fetch(url) else Intercept.Refuse("$method is not available through Cloudflare Access on the phone")
+    }
+}
+
+// Reports across every paired Work host (#259 SURFACES-READ). Pure rules: identity, order, and
+// what an open failure means to the reader. No network here.
+object Reports {
+    fun key(origin: String, id: String) = "${DeskPointers.normalize(origin)}|$id"
+
+    // "<origin>|<id>" -> (origin, id). A bare id (pre-#259 route) belongs to the primary.
+    fun parse(key: String, primary: String): Pair<String, String> {
+        val cut = key.lastIndexOf('|')
+        return if (cut <= 0) DeskPointers.normalize(primary) to key else key.substring(0, cut) to key.substring(cut + 1)
+    }
+
+    // One list over every host: unseen deliverables first, then most recently updated. Each
+    // record carries its origin; a host that did not answer simply contributes nothing.
+    fun merge(byOrigin: Map<String, List<Surface>>): List<Surface> =
+        byOrigin.flatMap { (origin, list) -> list.map { it.copy(origin = origin) } }
+            .distinctBy { it.key }
+            .sortedWith(compareBy({ !it.unseen }, { -it.updated_at }))
+
+    sealed interface Failure { val message: String
+        data class Offline(val host: String) : Failure { override val message get() = "$host is not reachable right now. The report opens once it answers." }
+        data class Auth(val host: String) : Failure { override val message get() = "This phone is not signed in to $host. Pair it again from Add a host." }
+        data object Withdrawn : Failure { override val message get() = "This report was withdrawn: its host no longer publishes it." }
+        data class Server(val host: String, val code: Int) : Failure { override val message get() = "$host could not open the report (HTTP $code)." }
+    }
+
+    fun failure(error: Throwable, host: String): Failure = when {
+        error is ai.opencode.desk.net.AccessRequired || error is ai.opencode.desk.net.PairingRequired -> Failure.Auth(host)
+        error is ai.opencode.desk.net.GatewayError && (error.code == 401 || error.code == 403) -> Failure.Auth(host)
+        error is ai.opencode.desk.net.GatewayError && (error.code == 404 || error.code == 410) -> Failure.Withdrawn
+        error is ai.opencode.desk.net.GatewayError -> Failure.Server(host, error.code)
+        else -> Failure.Offline(host)
+    }
+
+    // A PDF the reader renders natively: same-prefix (never another surface or host), and either
+    // served as application/pdf or named *.pdf. Anything else stays an explicit unsupported state.
+    fun isPdf(scope: SurfacePolicy.Scope, url: String, mime: String?): Boolean {
+        if (SurfacePolicy.navigation(scope, url) != SurfacePolicy.Nav.Allow) return false
+        val type = mime?.substringBefore(';')?.trim()?.lowercase()
+        return type == "application/pdf" || (type.isNullOrBlank() || type == "application/octet-stream") && url.substringBefore('?').lowercase().endsWith(".pdf")
     }
 }

@@ -181,10 +181,11 @@ private fun DeskTab(store: DeskStore, nav: Nav, onOpen: (AttentionRecord) -> Uni
             item { SectionHeader("Agents") }
             items(idle, key = { it.key }) { AgentRow(it, store.now, onClick = { nav.push(Route.Agent(it.key)) }, host = store.hostFor(it.origin)) }
         }
-        val boards = store.surfaces.filter { store.filter.isEmpty() || it.editspace in store.filter }
+        val boards = store.fleetSurfaces.filter { store.filter.isEmpty() || it.editspace in store.filter }
         if (boards.isNotEmpty()) {
-            item { SectionHeader("Boards & reports", "${boards.size}") }
-            items(boards.take(6), key = { "surf-" + it.id }) { SurfaceRow(it, store.now, { nav.push(Route.Surface(it.id)) }, store) }
+            // A preview; the full list across every host is one tap away (#259).
+            item { SectionHeader("Reports", "All ${boards.size}") { nav.push(Route.Reports) } }
+            items(boards.take(4), key = { "surf-" + it.key }) { SurfaceRow(it, store.now, { nav.push(Route.Surface(it.key)) }, store) }
         }
         if (recent.isNotEmpty()) {
             item { SectionHeader("Decided") }
@@ -491,18 +492,18 @@ private fun PinRow(store: DeskStore, view: PinView, nav: Nav) {
 // One published surface: title, owner · purpose, health as a dot, updated age. Unseen
 // deliverables carry an amber "new" chip (read-only: opening does not mark them seen).
 @Composable
-private fun SurfaceRow(surface: Surface, now: Long, onClick: () -> Unit, store: DeskStore? = null) {
+internal fun SurfaceRow(surface: Surface, now: Long, onClick: () -> Unit, store: DeskStore? = null) {
     val health = when (surface.health.state) { "ok" -> "busy"; "error", "unreachable" -> "error"; else -> "idle" }
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 10.dp).testTag("surface-" + surface.id), verticalAlignment = Alignment.CenterVertically) {
         StatusDot(health, 7)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Hosts.glyph(Hosts.resolve(store?.host)?.id)?.let { HostGlyph(it) }
+                Hosts.glyph(Hosts.resolve(store?.hostFor(surface.origin))?.id)?.let { HostGlyph(it) }
                 Text(surface.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (surface.unseen) Chip("new", Ink.Amber, filled = true)
             }
-            Label(listOfNotNull(surface.owner, surface.purpose, surface.health.detail ?: surface.health.state.takeIf { it != "ok" }).joinToString(" · "))
+            Label(listOfNotNull(store?.takeIf { it.fleet.size > 1 }?.hostLabel(surface.origin), surface.owner, surface.purpose, surface.health.detail ?: surface.health.state.takeIf { it != "ok" }).joinToString(" · "))
         }
         Label(age(now, surface.updated_at))
     }

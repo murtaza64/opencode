@@ -111,7 +111,8 @@ private fun App(openAgent: String? = null) {
                 Route.Chat -> ChatScreen(store, nav)
                 Route.Settings -> ai.opencode.desk.ui.SettingsScreen(store, nav)
                 Route.AddHost -> ConnectScreen(store, add = true, onDone = { nav.pop() })
-                is Route.Surface -> SurfaceScreen(store, nav, route.id)
+                is Route.Surface -> SurfaceScreen(store, nav, route.key)
+                Route.Reports -> ai.opencode.desk.ui.ReportsScreen(store, nav)
             }
         }
     }

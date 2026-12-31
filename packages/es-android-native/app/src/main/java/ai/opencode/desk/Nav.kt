@@ -13,7 +13,9 @@ sealed interface Route {
     data object Chat : Route
     data object Settings : Route
     data object AddHost : Route
-    data class Surface(val id: String) : Route
+    // Host-qualified report key "<origin>|<id>" (Reports.key).
+    data class Surface(val key: String) : Route
+    data object Reports : Route
 }
 
 class Nav {

@@ -100,3 +100,48 @@ class SurfacePolicyTest {
         assertTrue(SurfacePolicy.intercept(scope, "GET", "https://agents.murtaza.earth/__surface/other/$cap/", hasToken = true) is SurfacePolicy.Intercept.Refuse)
     }
 }
+
+class ReportsTest {
+    private val mini = "https://mini.example:8443"
+    private val laptop = "http://100.64.0.2:47120"
+
+    @Test
+    fun same_id_on_two_hosts_is_two_reports() {
+        val merged = Reports.merge(mapOf(mini to listOf(Surface("board", updated_at = 1)), laptop to listOf(Surface("board", updated_at = 2))))
+        assertEquals(2, merged.size)
+        assertEquals(laptop.let { DeskPointers.normalize(it) }, DeskPointers.normalize(merged.first().origin))
+        assertTrue(merged[0].key != merged[1].key)
+    }
+
+    @Test
+    fun unseen_deliverables_lead_then_recency() {
+        val merged = Reports.merge(mapOf(mini to listOf(Surface("old", updated_at = 1), Surface("deck", purpose = "deliverable", seen = false, updated_at = 0)), laptop to listOf(Surface("new", updated_at = 9))))
+        assertEquals(listOf("deck", "new", "old"), merged.map { it.id })
+    }
+
+    @Test
+    fun keys_round_trip_and_bare_ids_belong_to_the_primary() {
+        val key = Reports.key(laptop, "diff-streams-explainer")
+        assertEquals(DeskPointers.normalize(laptop) to "diff-streams-explainer", Reports.parse(key, mini))
+        assertEquals(DeskPointers.normalize(mini) to "relay-board", Reports.parse("relay-board", mini))
+    }
+
+    @Test
+    fun open_failures_say_what_happened() {
+        assertTrue(Reports.failure(java.net.ConnectException("refused"), "Laptop") is Reports.Failure.Offline)
+        assertTrue(Reports.failure(ai.opencode.desk.net.GatewayError(403, "x"), "Laptop") is Reports.Failure.Auth)
+        assertEquals(Reports.Failure.Withdrawn, Reports.failure(ai.opencode.desk.net.GatewayError(404, "x"), "Laptop"))
+        assertEquals(Reports.Failure.Server("Laptop", 502), Reports.failure(ai.opencode.desk.net.GatewayError(502, "x"), "Laptop"))
+    }
+
+    @Test
+    fun pdf_only_inside_the_surface_prefix() {
+        val scope = SurfacePolicy.scope(mini, "/__surface/q4-deck/0123456789abcdef0123456789abcdef/")!!
+        val inside = "https://mini.example:8443/__surface/q4-deck/0123456789abcdef0123456789abcdef/report.pdf"
+        assertTrue(Reports.isPdf(scope, inside, null))
+        assertTrue(Reports.isPdf(scope, inside.removeSuffix("report.pdf") + "download", "application/pdf; qs=1"))
+        assertFalse(Reports.isPdf(scope, inside.removeSuffix("report.pdf") + "index.html", "text/html"))
+        assertFalse(Reports.isPdf(scope, "https://mini.example:8443/__surface/other/0123456789abcdef0123456789abcdef/a.pdf", "application/pdf"))
+        assertFalse(Reports.isPdf(scope, "https://evil.example/a.pdf", "application/pdf"))
+    }
+}

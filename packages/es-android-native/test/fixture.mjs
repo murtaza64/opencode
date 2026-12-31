@@ -143,6 +143,18 @@ function tool(id, name, title, status) {
 // `shape: "mini"` serves the real Mini dashboard state (bug05 sample) under es "opencode" with no
 // open attention: the second host of a multi-host Work Desk. Its writes land in `fixture.writes`
 // too, tagged with `host: "mini"`.
+// A minimal valid one-page PDF (exact xref offsets) so PdfRenderer accepts it.
+const pdf = (text) => {
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"]
+  const stream = `BT /F1 18 Tf 20 100 Td (${text}) Tj ET`
+  objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+  let out = "%PDF-1.4\n"
+  const offsets = objects.map((body, index) => { const at = out.length; out += `${index + 1} 0 obj\n${body}\nendobj\n`; return at })
+  const xref = out.length
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return Buffer.from(out, "latin1")
+}
+
 export const createFixture = ({ shape = "default" } = {}) => new Promise(async (resolve) => {
   const streams = new Set()
   const mini = shape === "mini" ? JSON.parse(await readFile(new URL("../app/src/test/resources/mini-state-full.json", import.meta.url), "utf8")) : null
@@ -157,12 +169,19 @@ export const createFixture = ({ shape = "default" } = {}) => new Promise(async (
     const body = raw ? JSON.parse(raw) : undefined
     const json = (value, status = 200) => { response.writeHead(status, { "content-type": "application/json" }); response.end(JSON.stringify(value)) }
     const path = url.pathname
-    if (request.method !== "GET") fixture.writes.push({ method: request.method, path, query: Object.fromEntries(url.searchParams), body, host: shape, headers: { origin: request.headers.origin, csrf: request.headers["x-attention-csrf"], cookie: request.headers.cookie } })
+    if (request.method !== "GET" && request.method !== "HEAD") fixture.writes.push({ method: request.method, path, query: Object.fromEntries(url.searchParams), body, host: shape, headers: { origin: request.headers.origin, csrf: request.headers["x-attention-csrf"], cookie: request.headers.cookie } })
     if (mini) {
       if (path === "/api/editspaces") return json({ editspaces: [{ name: "opencode", root: "/Users/murtaza/opencode/.editspace" }], default: "opencode" })
       if (path === "/api/state") return json(mini)
       if (path === "/api/attention") return json({ records: [], projects: [{ name: "opencode", available: true }] })
-      if (path === "/api/surfaces") return json({ surfaces: [] })
+      // Same id as the primary's board (two reports, #259) plus a report whose content is a PDF.
+      if (path === "/api/surfaces") return json({ surfaces: [{ id: "fixture-board", title: "Mini board", kind: "path", owner: "Setup", editspace: "opencode", updated_at: minutes(10), revision: 4, health: { state: "ok", checked_at: now }, purpose: "board", upstream: "/api/surfaces/fixture-board/static/" }, { id: "mini-report", title: "Mini PDF report", kind: "path", owner: "Relay", editspace: "opencode", updated_at: minutes(5), revision: 1, health: { state: "ok", checked_at: now }, purpose: "deliverable", seen: true, upstream: "/api/surfaces/mini-report/static/" }] })
+      if (path.startsWith("/api/surfaces/mini-report/static/")) {
+        const rest = path.slice("/api/surfaces/mini-report/static/".length)
+        if (rest === "" || rest === "index.html") { response.writeHead(200, { "content-type": "text/html; charset=utf-8" }); return response.end(`<!doctype html><meta name=viewport content="width=device-width"><title>Mini PDF report</title><body style="background:#000;color:#eee;font:22px system-ui;padding:24px"><h1>MINI REPORT</h1><a id=pdf href="report.pdf">open the pdf</a>`) }
+        if (rest === "report.pdf") { response.writeHead(200, { "content-type": "application/pdf" }); return response.end(pdf("MINI PDF PAGE")) }
+        return json({ error: "no such surface file" }, 404)
+      }
     }
 
     // surfaces: registry + one static script-rendered board served at /api/surfaces/<id>/static/

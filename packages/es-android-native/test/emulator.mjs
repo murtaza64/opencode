@@ -378,6 +378,27 @@ try {
   await adb("shell", "input", "keyevent", "KEYCODE_BACK")
   await tap(await waitFor(byId("agent-search-clear"), "clear search"))
   await tap(await waitFor(byId("tab-desk"), "desk tab"))
+  // 5d. reports from every paired host (#259): the same id on both hosts is two rows; the Mini's
+  // report opens from the Mini; a same-prefix PDF renders in-app; reads only.
+  await tap(await scrollTo(byText("All 4"), "reports header across both hosts"))
+  await waitFor(byId("reports"), "reports screen")
+  await until(async () => (await nodes()).filter((n) => n["resource-id"] === "surface-fixture-board").length === 2, "fixture-board from both hosts")
+  pass("Reports lists both hosts; the same id on two hosts is two reports")
+  await screenshot("25-reports-two-hosts")
+  await tap(await waitFor(byId("surface-mini-report"), "mini report row"))
+  await waitFor(byText("MINI REPORT"), "mini report served by the Mini gateway", 60_000)
+  await tap(await waitFor(byText("open the pdf"), "pdf link"))
+  await waitFor(byId("surface-pdf"), "in-app PDF reader", 60_000)
+  await waitFor(byText("Page 1 of 1"), "PDF page rendered")
+  pass("same-prefix PDF from the second host renders in-app")
+  await screenshot("26-report-pdf")
+  await adb("shell", "input", "keyevent", "KEYCODE_BACK")
+  await waitFor(byText("MINI REPORT"), "back from PDF to the report")
+  await adb("shell", "input", "keyevent", "KEYCODE_BACK")
+  await waitFor(byId("reports"), "back to reports")
+  await adb("shell", "input", "keyevent", "KEYCODE_BACK")
+  if (fixture.writes.some((w) => w.path.includes("surface"))) throw new Error("reports flow must not write")
+  for (let i = 0; i < 4; i++) await adb("shell", "input", "swipe", "540", "600", "540", "1500", "300") // back to the host rows
   // Unreachable host: the Mini fixture answers 503 to everything; its row goes "server", the laptop stays reachable and Home keeps working.
   miniServer.setDown(true)
   await until(async () => (await nodes()).some((n) => n["content-desc"]?.startsWith("host ") && /, (network|server)$/.test(n["content-desc"])), "mini row unreachable", 90_000)

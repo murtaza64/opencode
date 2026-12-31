@@ -120,6 +120,12 @@ class DeskStore(app: Application) : AndroidViewModel(app) {
     val hostInfos = mutableStateMapOf<String, HostInfo>()
     val remoteStates = mutableStateMapOf<String, Map<String, StateResponse>>()
     val remoteOpen = mutableStateMapOf<String, List<AttentionRecord>>()
+    val remoteSurfaces = mutableStateMapOf<String, List<Surface>>()
+    // Every paired host's reports in one list, each record carrying its origin (#259).
+    val fleetSurfaces: List<Surface> get() = Reports.merge(mapOf(gateway.origin to surfaces) + secondaries.associateWith { remoteSurfaces[DeskPointers.normalize(it)].orEmpty() })
+    fun surface(key: String): Surface? = fleetSurfaces.firstOrNull { it.key == key } ?: Reports.parse(key, gateway.origin).let { (o, id) -> fleetSurfaces.firstOrNull { it.id == id && DeskPointers.normalize(it.origin) == o } }
+    // Short human name of a saved host: verified id when known, else the origin's host part.
+    fun hostLabel(origin: String): String = fleet.firstOrNull { DeskPointers.normalize(it.origin) == DeskPointers.normalize(origin) }?.label ?: Fleet.tag(origin)
     fun hostFor(origin: String): HostInfo? = if (origin.isBlank() || DeskPointers.normalize(origin) == DeskPointers.normalize(gateway.origin)) host else hostInfos[DeskPointers.normalize(origin)]
     val fleet: List<Fleet.Host> get() = listOf(gateway.origin).plus(secondaries).map { o -> reach[DeskPointers.normalize(o)] ?: Fleet.Host(o) }
     val workToday: Fleet.WorkToday get() = Fleet.workToday(
@@ -137,10 +143,13 @@ class DeskStore(app: Application) : AndroidViewModel(app) {
                 val info = async { runCatching { remote.host() }.getOrNull() }
                 val spaces = async { remote.editspaces() }
                 val openList = async { runCatching { remote.attention("open") }.getOrNull() }
+                // Reports are optional per host: a gateway without the route contributes none (#259).
+                val boards = async { runCatching { remote.surfaces().surfaces }.getOrNull() }
                 val names = spaces.await().editspaces.map { it.name }
                 val loaded = names.map { name -> async { name to runCatching { remote.state(name) }.getOrNull() } }.awaitAll()
                 remoteStates[key] = loaded.mapNotNull { (n, st) -> st?.let { n to it } }.toMap()
                 openList.await()?.let { list -> remoteOpen[key] = list.records.map { it.copy(origin = origin) } }
+                boards.await()?.let { remoteSurfaces[key] = it }
                 info.await()?.let { hi ->
                     val self = prefs.getString("host.self:$key", null) ?: hi.self
                     hostInfos[key] = if (self != null) hi.copy(self = self) else hi
@@ -350,7 +359,7 @@ class DeskStore(app: Application) : AndroidViewModel(app) {
         gateway.origin = origin
         gateway.credentials.touch(origin)
         states.clear(); open = emptyList(); agents = emptyList(); surfaces = emptyList(); host = null
-        reach.clear(); hostInfos.clear(); remoteStates.clear(); remoteOpen.clear(); remotePins.clear(); apis.clear(); operators.clear()
+        reach.clear(); hostInfos.clear(); remoteStates.clear(); remoteOpen.clear(); remoteSurfaces.clear(); remotePins.clear(); apis.clear(); operators.clear()
         desk = pointers.get(origin); deskBusy = false
         pins = pinStore.adopt(origin)
         outbox.clear(); loadDrafts()
