@@ -1,5 +1,8 @@
 import { describe, expect } from "bun:test"
 import os from "os"
+import { join } from "path"
+import { withEnv } from "../fixture/env"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -34,6 +37,36 @@ const it = testEffect(
 )
 
 describe("InstructionBuiltIns", () => {
+  it.live("tracks palette context by scheme, ignoring revisions and colours", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const context = yield* InstructionBuiltIns.Service
+      const sources = yield* withEnv({ PYWAL_CACHE_DIR: tmp.path }, () => context.load())
+      const palette = sources.filter((source) => source.key === "palette/artifacts")
+      const write = (text: string) => Effect.promise(() => Bun.write(join(tmp.path, "palette.json"), text))
+      const contract = (scheme: string, revision: number, bg: string) =>
+        JSON.stringify({ schema: "wal-palette/1", scheme, revision, roles: { bg } })
+
+      expect((yield* readInitial(palette)).text).toBe("")
+      yield* write("{")
+      expect((yield* readInitial(palette)).text).toBe("")
+      yield* write(contract("dark", 1, "#000001"))
+      const initial = yield* readInitial(palette)
+      expect(initial.text).toContain("wal-palette/1, dark scheme")
+      expect(initial.text).toContain("--wal-accent")
+      expect(initial.text).toContain('src="http://127.0.0.1:4790/palette/live.js" defer')
+      expect(initial.values["palette/artifacts"]).toEqual({ schema: "wal-palette/1", scheme: "dark" })
+
+      yield* write(contract("dark", 2, "#000002"))
+      expect((yield* readUpdate(palette, initial)).changed).toBe(false)
+      yield* write(contract("light", 3, "#eeeeee"))
+      const light = yield* readUpdate(palette, initial)
+      expect(light.text).toContain("light scheme")
+      yield* write(contract("unknown", 4, "#ffffff"))
+      expect((yield* readUpdate(palette, light)).text).toContain("no longer applies")
+    }),
+  )
+
   it.effect("loads location-scoped environment and host-local date instructions", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(timestamp)

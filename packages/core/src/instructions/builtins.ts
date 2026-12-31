@@ -3,6 +3,9 @@ export * as InstructionBuiltIns from "./builtins.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, DateTime, Effect, Layer, Schema } from "effect"
 import { Global } from "@opencode/util/global"
+// fork(palette)
+import { FSUtil } from "@opencode/util/fs-util"
+import { PaletteInstructions } from "./palette.js"
 import { Location } from "../location.js"
 import { Instructions } from "./index.js"
 
@@ -25,6 +28,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const global = yield* Global.Service
+    const fs = yield* FSUtil.Service // fork(palette)
     const location = yield* Location.Service
     return Service.of({
       load: (input) =>
@@ -68,6 +72,8 @@ const layer = Layer.effect(
                   `The server temporary directory ${path} no longer applies while running on another machine.`,
               },
             }),
+            // fork(palette)
+            PaletteInstructions.make(fs, global.home),
           ]),
         ),
     })
@@ -108,4 +114,5 @@ const box = (lines: ReadonlyArray<string>) => ["<env>", ...lines, "</env>"].join
 const preferTemporary = (path: string) =>
   `Prefer ${path} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`
 
-export const node = makeLocationNode({ service: Service, layer, deps: [Global.node, Location.node] })
+// fork(palette): FSUtil reads the host contract.
+export const node = makeLocationNode({ service: Service, layer, deps: [Global.node, Location.node, FSUtil.node] })
