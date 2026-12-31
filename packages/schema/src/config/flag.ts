@@ -9,6 +9,8 @@ export const wildcard = "all"
  * Read a flag with Core's `Flag.enabled("<key>")`.
  */
 export const registry = {
+  // fork(media-history)
+  recent_media: "Omit images and PDFs before the last two user prompts during replay.",
   todo: "Enable the experimental todowrite tool. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=todo or experimental.todo: true.",
   media_blob: "Store new session media once in a deduplicated blob table instead of inline in every message row.",
   session_asset:
@@ -62,7 +64,8 @@ export const ui: readonly Key[] = [
 /** Flags that default to on in every build, including releases. */
 export const defaultOn: ReadonlySet<Key> = new Set(["full_codemode"])
 
-export const optInOnly: ReadonlySet<Key> = new Set(["todo", "model_speeds", "remote_gui_plugins"])
+// fork(media-history)
+export const optInOnly: ReadonlySet<Key> = new Set(["todo", "model_speeds", "remote_gui_plugins", "recent_media"])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */
 export const localOnly: ReadonlySet<Key> = new Set()

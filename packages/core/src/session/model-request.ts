@@ -128,6 +128,7 @@ interface History {
   readonly model: SessionRunnerModel.Resolved
   readonly messages: ReadonlyArray<SessionMessage.Info>
   readonly attachmentPaths?: AttachmentPaths
+  readonly recentMedia?: boolean // fork(media-history)
   /** Tools offered before the message at index `at`; see `SessionContext.Selection.added`. */
   readonly added?: { readonly tools: ReadonlyArray<ToolDefinition>; readonly at: number }
 }
@@ -135,12 +136,23 @@ interface History {
 export const replay = (input: History) => {
   const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
   const added = input.added
+  // fork(media-history): count stored prompts, not synthetic user-role messages.
+  const latest = input.recentMedia ? input.messages.findLastIndex((message) => message.type === "user") : -1
+  const cutoff = latest > 0 ? input.messages.findLastIndex((message, index) => index < latest && message.type === "user") : -1
+  const wire = (message: SessionMessage.Info, index: number) => {
+    const items = toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID)
+    if (index >= cutoff) return items
+    return replaceMedia(items, (media) => {
+      const kind = mediaKind(media.mime)
+      if (kind === "image" || kind === "pdf") return `[${kind}: ${media.name ?? "file"} omitted]`
+    })
+  }
   return {
     metadataKey,
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
     messages: input.messages.flatMap((message, index): SessionHookMessage.RequestMessage[] => [
       ...(added && index === added.at ? [Message.make(Message.tools({ add: added.tools }))] : []),
-      ...toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
+      ...wire(message, index).map( // fork(media-history)
         (item): SessionHookMessage.RequestMessage => {
           const next =
             message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata }

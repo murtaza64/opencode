@@ -76,6 +76,7 @@ export interface Loaded {
   readonly added?: ReadonlyArray<ToolDefinition>
   /** Where pasted attachments are stored, for the request to name; see {@link Interface.attachmentPaths}. */
   readonly attachmentPaths?: AttachmentPaths
+  readonly recentMedia?: boolean // fork(media-history)
 }
 
 /**
@@ -324,6 +325,7 @@ const layer = Layer.effect(
         messages,
         messageSeqs,
         attachmentPaths: yield* attachmentPaths(messages),
+        recentMedia: yield* flags.enabled("recent_media"), // fork(media-history)
       }
     })
 
