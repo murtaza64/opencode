@@ -367,6 +367,7 @@ const layer = Layer.effect(
           messages: loaded.messages,
           attachmentPaths: loaded.attachmentPaths,
           recentMedia: loaded.recentMedia, // fork(media-history)
+          separatePrompts: loaded.separatePrompts, // fork(user-separator)
           ...(loaded.added ? { added: { tools: loaded.added, at: SessionSide.ownStart(loaded.messages) } } : {}),
         })
         const prepared = yield* context.request

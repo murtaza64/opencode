@@ -9,6 +9,8 @@ export const wildcard = "all"
  * Read a flag with Core's `Flag.enabled("<key>")`.
  */
 export const registry = {
+  // fork(user-separator)
+  separate_prompts: "Mark consecutive user prompts with their stored UTC send times.",
   // fork(media-history)
   recent_media: "Omit images and PDFs before the last two user prompts during replay.",
   todo: "Enable the experimental todowrite tool. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=todo or experimental.todo: true.",
@@ -65,7 +67,10 @@ export const ui: readonly Key[] = [
 export const defaultOn: ReadonlySet<Key> = new Set(["full_codemode"])
 
 // fork(media-history)
-export const optInOnly: ReadonlySet<Key> = new Set(["todo", "model_speeds", "remote_gui_plugins", "recent_media"])
+// fork(user-separator)
+export const optInOnly: ReadonlySet<Key> = new Set([
+  "todo", "model_speeds", "remote_gui_plugins", "recent_media", "separate_prompts",
+])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */
 export const localOnly: ReadonlySet<Key> = new Set()

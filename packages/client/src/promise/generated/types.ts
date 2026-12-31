@@ -3206,6 +3206,8 @@ export type ConfigEntry =
           codemode_vm?: boolean
           session_tools?: boolean
           all_flags?: boolean
+          separate_prompts?: boolean
+          recent_media?: boolean
           todo?: boolean
           media_blob?: boolean
           session_asset?: boolean

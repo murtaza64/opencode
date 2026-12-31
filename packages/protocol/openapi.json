@@ -22720,6 +22720,12 @@
               "all_flags": {
                 "type": "boolean"
               },
+              "separate_prompts": {
+                "type": "boolean"
+              },
+              "recent_media": {
+                "type": "boolean"
+              },
               "todo": {
                 "type": "boolean"
               },

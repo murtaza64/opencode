@@ -1099,6 +1099,7 @@ const transcript = (context: SessionContext.Loaded, messages: ReadonlyArray<Sess
     messages,
     attachmentPaths: context.attachmentPaths,
     recentMedia: context.recentMedia, // fork(media-history)
+    separatePrompts: context.separatePrompts, // fork(user-separator)
   })
 
 /**

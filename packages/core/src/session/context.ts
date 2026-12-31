@@ -77,6 +77,7 @@ export interface Loaded {
   /** Where pasted attachments are stored, for the request to name; see {@link Interface.attachmentPaths}. */
   readonly attachmentPaths?: AttachmentPaths
   readonly recentMedia?: boolean // fork(media-history)
+  readonly separatePrompts?: boolean // fork(user-separator)
 }
 
 /**
@@ -326,6 +327,7 @@ const layer = Layer.effect(
         messageSeqs,
         attachmentPaths: yield* attachmentPaths(messages),
         recentMedia: yield* flags.enabled("recent_media"), // fork(media-history)
+        separatePrompts: yield* flags.enabled("separate_prompts"), // fork(user-separator)
       }
     })
 
