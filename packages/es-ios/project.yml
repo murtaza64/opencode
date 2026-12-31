@@ -13,6 +13,8 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: ""
+    # Bundle id prefix: ai.opencode by default; a device build may pass its own team's (e.g. earth.murtaza).
+    SHEEP_BUNDLE_PREFIX: ai.opencode
     CODE_SIGN_STYLE: Automatic
 targets:
   ElectricSheep:
@@ -24,7 +26,7 @@ targets:
       - target: ElectricSheepWatch
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: ai.opencode.sheep
+        PRODUCT_BUNDLE_IDENTIFIER: $(SHEEP_BUNDLE_PREFIX).sheep
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Sheep
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -35,26 +37,60 @@ targets:
         UILaunchScreen: {}
         UIBackgroundModes: [fetch]
         BGTaskSchedulerPermittedIdentifiers: [ai.opencode.sheep.refresh]
-        NSLocalNetworkUsageDescription: Electric Sheep talks to your es gateway on your own network or tailnet.
+        CFBundleURLTypes:
+          - CFBundleURLName: ai.opencode.sheep.pair
+            CFBundleURLSchemes: [sheep]
+        NSLocalNetworkUsageDescription: Electric Sheep talks to your Mac on your home network, over a connection pinned to the Mac's own key.
         NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
   ElectricSheepWatch:
     type: application
     platform: watchOS
-    sources: [ElectricSheepWatch]
+    sources: [ElectricSheepWatch, Shared]
     dependencies:
       - package: SheepKit
+      - target: ElectricSheepWatchWidget
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: ai.opencode.sheep.watchkitapp
+        PRODUCT_BUNDLE_IDENTIFIER: $(SHEEP_BUNDLE_PREFIX).sheep.watchkitapp
         GENERATE_INFOPLIST_FILE: YES
     info:
       path: ElectricSheepWatch/Info.plist
       properties:
         CFBundleDisplayName: Sheep
         WKApplication: true
-        WKCompanionAppBundleIdentifier: ai.opencode.sheep
+        WKCompanionAppBundleIdentifier: $(SHEEP_BUNDLE_PREFIX).sheep
+        NSMicrophoneUsageDescription: Press and talk records your request so your host can transcribe it for Porter.
+        INAlternativeAppNames:
+          - INAlternativeAppName: Porter
+        CFBundleURLTypes:
+          - CFBundleURLName: ai.opencode.sheep.watch
+            CFBundleURLSchemes: [sheep]
+  ElectricSheepWatchWidget:
+    type: app-extension
+    platform: watchOS
+    sources: [ElectricSheepWatchWidget, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SHEEP_BUNDLE_PREFIX).sheep.watchkitapp.porter
+        GENERATE_INFOPLIST_FILE: YES
+    info:
+      path: ElectricSheepWatchWidget/Info.plist
+      properties:
+        CFBundleDisplayName: Porter
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  ElectricSheepWatchUITests:
+    type: bundle.ui-testing
+    platform: watchOS
+    sources: [ElectricSheepWatchUITests]
+    dependencies:
+      - target: ElectricSheepWatch
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: ElectricSheepWatch
   ElectricSheepUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -76,3 +112,5 @@ schemes:
     build:
       targets:
         ElectricSheepWatch: all
+    test:
+      targets: [ElectricSheepWatchUITests]

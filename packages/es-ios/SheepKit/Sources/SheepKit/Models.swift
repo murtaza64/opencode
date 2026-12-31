@@ -182,7 +182,10 @@ public struct MessageInfo: Equatable, Sendable {
     public var created: Int64
     public var completed: Int64?
     public var source: JSON
-    public init(id: String, sessionID: String = "", role: String = "", agent: String? = nil, created: Int64 = 0, completed: Int64? = nil, source: JSON = .null) { self.id = id; self.sessionID = sessionID; self.role = role; self.agent = agent; self.created = created; self.completed = completed; self.source = source }
+    /// Assistant messages: the user message this one answers, and why the step ended ("stop", "tool-calls", …).
+    public var parentID: String?
+    public var finish: String?
+    public init(id: String, sessionID: String = "", role: String = "", agent: String? = nil, created: Int64 = 0, completed: Int64? = nil, source: JSON = .null, parentID: String? = nil, finish: String? = nil) { self.id = id; self.sessionID = sessionID; self.role = role; self.agent = agent; self.created = created; self.completed = completed; self.source = source; self.parentID = parentID; self.finish = finish }
 }
 
 public struct Message: Equatable, Sendable, Identifiable {
@@ -193,7 +196,7 @@ public struct Message: Equatable, Sendable, Identifiable {
     public init?(_ j: JSON) {
         let i = j["info"]
         guard let id = i["id"].string else { return nil }
-        self.init(info: MessageInfo(id: id, sessionID: i.str("sessionID"), role: i.str("role"), agent: i["agent"].string, created: i["time"]["created"].int64 ?? 0, completed: i["time"]["completed"].int64, source: i["source"]), parts: j.list("parts") { Part($0) })
+        self.init(info: MessageInfo(id: id, sessionID: i.str("sessionID"), role: i.str("role"), agent: i["agent"].string, created: i["time"]["created"].int64 ?? 0, completed: i["time"]["completed"].int64, source: i["source"], parentID: i["parentID"].string, finish: i["finish"].string), parts: j.list("parts") { Part($0) })
     }
     /// Prose of the message: text parts joined, synthetic/empty dropped.
     public var text: String { parts.filter { $0.type == "text" }.compactMap(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n") }

@@ -4,6 +4,10 @@ public enum GatewayError: Error, Equatable, LocalizedError {
     case pairingRequired, accessRequired, badURL
     case http(Int, String)
     case network(String)
+    /// A write went out on a route that was then lost: the host may or may not have it. Never resent blindly.
+    case uncertain(String)
+    /// The LAN front presented a different key: refused during the handshake, nothing was sent.
+    case untrustedKey
     public var errorDescription: String? {
         switch self {
         case .pairingRequired: return "Pairing required"
@@ -11,6 +15,8 @@ public enum GatewayError: Error, Equatable, LocalizedError {
         case .badURL: return "Bad gateway URL"
         case .http(let code, let body): return "HTTP \(code)" + (body.isEmpty ? "" : ": \(body.prefix(120))")
         case .network(let message): return message
+        case .uncertain(let message): return "Sent, but the answer was lost (\(message))"
+        case .untrustedKey: return "The LAN address answered with a different key; refused"
         }
     }
     public var code: Int? { if case .http(let c, _) = self { return c }; return nil }
@@ -50,23 +56,48 @@ public final class MemoryCredentials: Credentials, @unchecked Sendable {
 /// it enforces that this client owns: Host equals the paired origin, every non-GET carries
 /// Origin, attention and pin writes carry X-Attention-CSRF, the es_remote / operator cookies ride
 /// along, redirects are never followed (a redirect to Access is reported, not chased).
+///
+/// One Gateway is one host: `origin` is its canonical key (cookie jar), `routes` how to reach it.
+/// LAN is tried first when the phone is on Wi-Fi, after a short probe; then Cloudflare (or direct).
+/// Reads, pairing and transcription move to the next route freely. A write moves only if no byte of
+/// it was sent; otherwise it fails as `uncertain` and the caller looks for its receipt.
 public final class Gateway: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     public let origin: String
     public let credentials: Credentials
-    private lazy var session: URLSession = {
+    public let routes: [HostRoute]
+    /// How long the LAN probe may take before Cloudflare is tried.
+    public var lanTimeout: TimeInterval = 1.5
+    /// Whether to try the LAN route at all (Wi-Fi or Ethernet); injectable for tests.
+    public var lanEligible: @Sendable () -> Bool = { NetworkPath.shared.local }
+    private let lock = NSLock()
+    private var lanGoodUntil: Date = .distantPast
+    private var lanDownUntil: Date = .distantPast
+    public private(set) var lastRoute: HostRoute.Kind?
+    /// Test and diagnostics hook: each attempt (route, outcome).
+    public var onAttempt: (@Sendable (HostRoute.Kind, String) -> Void)?
+
+    private static func makeSession(delegate: URLSessionDelegate) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
+        config.urlCache = nil
         config.timeoutIntervalForRequest = 20
         config.waitsForConnectivity = false
-        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    }()
+        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }
+    private lazy var session: URLSession = Gateway.makeSession(delegate: self)
+    private lazy var pinDelegate: PinDelegate? = routes.first { $0.kind == .lan }?.pin.map { PinDelegate(pin: $0) }
+    private lazy var lanSession: URLSession? = pinDelegate.map { Gateway.makeSession(delegate: $0) }
 
-    public init(origin: String, credentials: Credentials) {
+    public init(origin: String, credentials: Credentials, routes: [HostRoute] = []) {
         var o = origin.trimmingCharacters(in: .whitespaces)
         while o.hasSuffix("/") { o.removeLast() }
         self.origin = o
         self.credentials = credentials
+        // A LAN route without a pin is never used.
+        self.routes = routes.isEmpty ? [HostRoute(kind: .direct, origin: o)] : routes.filter { $0.kind != .lan || $0.pin != nil }
+        super.init()
+        NetworkPath.shared.onChange { [weak self] in self?.lock.withLock { self?.lanGoodUntil = .distantPast; self?.lanDownUntil = .distantPast } }
     }
 
     public var paired: Bool { credentials.cookies(origin)["es_remote"] != nil }
@@ -76,8 +107,8 @@ public final class Gateway: NSObject, URLSessionTaskDelegate, @unchecked Sendabl
         completionHandler(nil)
     }
 
-    public func url(_ path: String, _ query: [String: String?] = [:]) throws -> URL {
-        guard var c = URLComponents(string: origin) else { throw GatewayError.badURL }
+    public func url(_ path: String, _ query: [String: String?] = [:], route: HostRoute? = nil) throws -> URL {
+        guard var c = URLComponents(string: (route ?? routes[0]).origin) else { throw GatewayError.badURL }
         c.percentEncodedPath = path
         let items = query.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }.sorted { $0.name < $1.name }
         c.queryItems = items.isEmpty ? nil : items
@@ -91,18 +122,33 @@ public final class Gateway: NSObject, URLSessionTaskDelegate, @unchecked Sendabl
         var r = URLRequest(url: try url(path, query))
         r.httpMethod = method
         r.httpShouldHandleCookies = false
-        let jar = credentials.cookies(origin)
-        if !jar.isEmpty { r.setValue(jar.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "; "), forHTTPHeaderField: "Cookie") }
-        if let t = credentials.token(origin) { r.setValue(t.clientID, forHTTPHeaderField: "CF-Access-Client-Id"); r.setValue(t.secret, forHTTPHeaderField: "CF-Access-Client-Secret") }
-        if method != "GET" && method != "HEAD" {
-            r.setValue(origin, forHTTPHeaderField: "Origin")
-            if Gateway.needsCSRF(path) { r.setValue("1", forHTTPHeaderField: "X-Attention-CSRF") }
-        }
         if let body { r.httpBody = body; r.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+        return target(r, routes[0])
+    }
+
+    /// The same request on another route: its URL, Origin and Access headers belong to that route.
+    /// The token is set only for a Cloudflare route; the cookie jar is the host's, shared by routes.
+    func target(_ request: URLRequest, _ route: HostRoute) -> URLRequest {
+        var r = request
+        if let u = request.url, var c = URLComponents(string: route.origin) {
+            c.percentEncodedPath = u.path.isEmpty ? "/" : URLComponents(url: u, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? u.path
+            c.percentEncodedQuery = URLComponents(url: u, resolvingAgainstBaseURL: false)?.percentEncodedQuery
+            r.url = c.url
+        }
+        let jar = credentials.cookies(origin)
+        r.setValue(jar.isEmpty ? nil : jar.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "; "), forHTTPHeaderField: "Cookie")
+        let token = route.kind == .lan ? nil : credentials.token(route.origin)
+        r.setValue(token?.clientID, forHTTPHeaderField: "CF-Access-Client-Id")
+        r.setValue(token?.secret, forHTTPHeaderField: "CF-Access-Client-Secret")
+        let method = r.httpMethod ?? "GET"
+        if method != "GET" && method != "HEAD" {
+            r.setValue(route.origin, forHTTPHeaderField: "Origin")
+            if Gateway.needsCSRF(r.url?.path ?? "") { r.setValue("1", forHTTPHeaderField: "X-Attention-CSRF") }
+        }
         return r
     }
 
-    /// Stores Set-Cookie for this exact origin (HTTPCookieStorage ignores ports; this does not).
+    /// Stores Set-Cookie in the host's jar (HTTPCookieStorage ignores ports; this does not).
     func absorb(_ response: HTTPURLResponse) {
         let fields = response.allHeaderFields.reduce(into: [String: String]()) { d, kv in if let k = kv.key as? String, let v = kv.value as? String { d[k] = v } }
         guard let url = response.url else { return }
@@ -121,15 +167,101 @@ public final class Gateway: NSObject, URLSessionTaskDelegate, @unchecked Sendabl
         return false
     }
 
+    // ---- routes ----
+
+    /// The order to try: LAN first when eligible and not known down, then the rest as paired.
+    func order() -> [HostRoute] {
+        let lanOK = lanEligible() && lock.withLock { lanDownUntil < Date() }
+        return routes.filter { $0.kind != .lan || lanOK }
+    }
+    private func lanDown(_ why: String) { lock.withLock { lanDownUntil = Date().addingTimeInterval(30); lanGoodUntil = .distantPast }; onAttempt?(.lan, "down: \(why)") }
+
+    /// A short look at the LAN front before trusting it with a request: TLS (pin) and an HTTP answer.
+    /// No cookie or token rides the probe.
+    private func probeLAN(_ route: HostRoute) async -> Bool {
+        if lock.withLock({ lanGoodUntil > Date() }) { return true }
+        guard let lanSession, var r = try? URLRequest(url: url("/__es/health", route: route)) else { return false }
+        r.timeoutInterval = lanTimeout
+        r.httpShouldHandleCookies = false
+        do {
+            let (_, http) = try await perform(r, on: lanSession, pin: pinDelegate)
+            guard http.statusCode == 200 else { lanDown("health \(http.statusCode)"); return false }
+            lock.withLock { lanGoodUntil = Date().addingTimeInterval(30) }
+            return true
+        } catch let e as Transport {
+            if Task.isCancelled || (e.code == NSURLErrorCancelled && !e.pinRefused) { return false }
+            lanDown(e.pinRefused ? "untrusted key" : e.message)
+            if e.pinRefused { lock.withLock { lanDownUntil = Date().addingTimeInterval(300) } }
+            return false
+        } catch { lanDown("\(error)"); return false }
+    }
+
+    struct Transport: Error {
+        var message: String; var sent: Int64; var pinRefused: Bool; var code: Int = 0
+        var stale: Bool { code == NSURLErrorNetworkConnectionLost }
+    }
+
+    private func perform(_ r: URLRequest, on s: URLSession, pin: PinDelegate?) async throws -> (Data, HTTPURLResponse) {
+        let box = TaskBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<(Data, HTTPURLResponse), Error>) in
+                let task = s.dataTask(with: r) { data, response, error in
+                    let t = box.task
+                    if let error {
+                        c.resume(throwing: Transport(message: (error as NSError).localizedDescription, sent: t?.countOfBytesSent ?? 0, pinRefused: t.map { pin?.wasRefused($0.taskIdentifier) ?? false } ?? false, code: (error as NSError).code))
+                    } else if let http = response as? HTTPURLResponse {
+                        c.resume(returning: (data ?? Data(), http))
+                    } else {
+                        c.resume(throwing: Transport(message: "no HTTP response", sent: t?.countOfBytesSent ?? 0, pinRefused: false))
+                    }
+                }
+                box.task = task
+                task.resume()
+            }
+        } onCancel: { box.task?.cancel() }
+    }
+    private final class TaskBox: @unchecked Sendable { var task: URLSessionDataTask? }
+
+    static func retryable(_ r: URLRequest) -> Bool {
+        let m = r.httpMethod ?? "GET"
+        let p = r.url?.path ?? ""
+        return m == "GET" || m == "HEAD" || p == "/__es/pair" || p == "/__es/voice/transcribe"
+    }
+
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let data: Data, response: URLResponse
-        do { (data, response) = try await session.data(for: request) } catch { throw GatewayError.network((error as NSError).localizedDescription) }
-        guard let http = response as? HTTPURLResponse else { throw GatewayError.network("no HTTP response") }
-        absorb(http)
-        if Gateway.accessChallenge(http) { throw GatewayError.accessRequired }
-        let text = String(data: data, encoding: .utf8) ?? ""
-        if http.statusCode == 401 && text.contains("Pairing required") { throw GatewayError.pairingRequired }
-        return (data, http)
+        var last: GatewayError = .network("No route to the host")
+        var refusedKey = false
+        for route in order() {
+            if route.kind == .lan { guard await probeLAN(route) else { if lock.withLock({ lanDownUntil > Date().addingTimeInterval(60) }) { refusedKey = true }; continue } }
+            let r = target(request, route)
+            let s = route.kind == .lan ? (lanSession ?? session) : session
+            do {
+                var result: (Data, HTTPURLResponse)
+                do { result = try await perform(r, on: s, pin: route.kind == .lan ? pinDelegate : nil) }
+                catch let e as Transport where e.stale && Gateway.retryable(request) {
+                    // A kept-alive connection closed under us: one fresh try on the same route.
+                    onAttempt?(route.kind, "stale connection, retrying")
+                    result = try await perform(r, on: s, pin: route.kind == .lan ? pinDelegate : nil)
+                }
+                let (data, http) = result
+                lock.withLock { lastRoute = route.kind }
+                onAttempt?(route.kind, "\(http.statusCode)")
+                absorb(http)
+                if Gateway.accessChallenge(http) { throw GatewayError.accessRequired }
+                let text = String(data: data, encoding: .utf8) ?? ""
+                if http.statusCode == 401 && text.contains("Pairing required") { throw GatewayError.pairingRequired }
+                return (data, http)
+            } catch let e as Transport {
+                // The caller gave up (task cancelled): not a route failure; nothing is marked down.
+                if Task.isCancelled || (e.code == NSURLErrorCancelled && !e.pinRefused) { throw CancellationError() }
+                if route.kind == .lan { lanDown(e.message) }
+                if e.pinRefused { refusedKey = true; continue }
+                if e.sent > 0 && !Gateway.retryable(request) { onAttempt?(route.kind, "uncertain"); throw GatewayError.uncertain(e.message) }
+                onAttempt?(route.kind, "failed: \(e.message)")
+                last = .network(e.message)
+            }
+        }
+        throw refusedKey && last == .network("No route to the host") ? GatewayError.untrustedKey : last
     }
 
     public func call(_ method: String, _ path: String, query: [String: String?] = [:], json body: Any? = nil) async throws -> (Data, HTTPURLResponse) {
@@ -141,14 +273,14 @@ public final class Gateway: NSObject, URLSessionTaskDelegate, @unchecked Sendabl
 
     public func get(_ path: String, _ query: [String: String?] = [:]) async throws -> JSON { try JSON.parse(try await call("GET", path, query: query).0) }
 
-    /// Pairing: form POST of the code; 303 with the es_remote cookie is success.
+    /// Pairing: form POST of the code; 303 with the es_remote cookie is success. One pairing serves every route.
     public func pair(code: String) async throws -> Bool {
         let body = "code=" + (code.trimmingCharacters(in: .whitespaces).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
         let (_, http) = try await send(try makeRequest("POST", "/__es/pair", body: Data(body.utf8), contentType: "application/x-www-form-urlencoded"))
         return http.statusCode == 303 && paired
     }
 
-    /// Raw bytes of an absolute same-origin URL (report PDFs, transcript images). Callers guard scope.
+    /// Raw bytes of a same-host URL (report PDFs, transcript images). Callers guard scope.
     public func bytes(_ url: URL) async throws -> (Data, String?) {
         var r = try makeRequest("GET", "/")
         r.url = url
@@ -157,16 +289,20 @@ public final class Gateway: NSObject, URLSessionTaskDelegate, @unchecked Sendabl
         return (data, http.value(forHTTPHeaderField: "Content-Type"))
     }
 
-    /// One server-sent-events connection; returns when it ends (the caller reconnects).
+    /// One server-sent-events connection on the first route that answers; returns when it ends (the caller reconnects).
     public func stream(_ path: String, onEvent: @Sendable (String) -> Void) async throws {
-        var r = try makeRequest("GET", path)
+        var route = order().first { $0.kind != .lan } ?? routes[0]
+        if let lan = order().first(where: { $0.kind == .lan }), await probeLAN(lan) { route = lan }
+        var r = target(try makeRequest("GET", path), route)
         r.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         r.timeoutInterval = 3600
-        let (bytes, response) = try await session.bytes(for: r)
+        let s = route.kind == .lan ? (lanSession ?? session) : session
+        let (bytes, response) = try await s.bytes(for: r)
         guard let http = response as? HTTPURLResponse else { return }
         if Gateway.accessChallenge(http) { throw GatewayError.accessRequired }
         if http.statusCode == 401 { throw GatewayError.pairingRequired }
         guard http.statusCode == 200 else { throw GatewayError.http(http.statusCode, "SSE") }
+        lock.withLock { lastRoute = route.kind }
         // AsyncLineSequence drops blank lines, so event boundaries are invisible here; the gateway's
         // streams send one-line payloads, so each data line is one event.
         for try await line in bytes.lines where line.hasPrefix("data:") {

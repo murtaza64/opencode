@@ -5,14 +5,37 @@ import SheepKit
 @main
 struct SheepWatchApp: App {
     @State private var store = WatchStore()
-    var body: some Scene { WindowGroup { WatchHome(store: store) } }
+    @State private var ask: AskModel
+
+    init() {
+        let store = WatchStore()
+        _store = State(initialValue: store)
+        #if DEBUG
+        if let direct = DirectLink.fromLaunchArguments() { _ask = State(initialValue: AskModel(link: direct)); return }
+        #endif
+        _ask = State(initialValue: AskModel(link: store))
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            // The ask screen is the first page, so opening the app (Siri, the widget) lands on it.
+            TabView {
+                AskView(model: ask)
+                WatchHome(store: store)
+            }
+            .tabViewStyle(.verticalPage)
+        }
+    }
 }
 
 /// The Watch shows the iPhone's latest snapshot and asks the iPhone to act. Commands go as a
 /// live message when the iPhone is reachable, else queued (transferUserInfo) and confirmed later.
 @MainActor @Observable
-final class WatchStore: NSObject, WCSessionDelegate {
+final class WatchStore: NSObject, WCSessionDelegate, PorterLink {
     var snapshot = WatchSnapshot()
+    var onReply: ((WatchReply) -> Void)?
+    private var waiters: [String: CheckedContinuation<WatchReceipt, Never>] = [:]
+    var status: PorterStatus? { snapshot.porter }
     var receipts: [String: WatchReceipt] = [:]
     var queued: Set<String> = []
     var reachable = false
@@ -42,6 +65,48 @@ final class WatchStore: NSObject, WCSessionDelegate {
         }
     }
 
+    func refresh() async {}
+
+    /// One command to the iPhone, answered by its receipt. Live when the iPhone is reachable (it wakes
+    /// the iPhone app in the background); otherwise queued with the same id, so it runs once.
+    private func request(_ command: WatchCommand, clip: URL? = nil, timeout: Duration) async -> WatchReceipt {
+        var payload: [String: Any] = [WatchWire.commandKey: WatchWire.encode(command)]
+        let audio = clip.flatMap { try? Data(contentsOf: $0) }
+        let small = (audio?.count ?? 0) <= VoiceClip.messageLimit
+        if let audio, small { payload[WatchWire.audioKey] = audio }
+        let queue = {
+            if let clip, !small { WCSession.default.transferFile(clip, metadata: [WatchWire.commandKey: WatchWire.encode(command)]) }
+            else { WCSession.default.transferUserInfo(payload) }
+        }
+        return await withCheckedContinuation { (c: CheckedContinuation<WatchReceipt, Never>) in
+            waiters[command.id] = c
+            if WCSession.default.isReachable && small {
+                WCSession.default.sendMessage(payload, replyHandler: { reply in
+                    let r = WatchWire.decode(WatchReceipt.self, reply[WatchWire.receiptKey])
+                    Task { @MainActor in if let r { self.resolve(r) } }
+                }, errorHandler: { _ in Task { @MainActor in queue() } })
+            } else {
+                queue()
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: timeout)
+                self.resolve(WatchReceipt(commandID: command.id, ok: false, message: "Queued for your iPhone. It runs when the iPhone app wakes.", code: "queued"))
+            }
+        }
+    }
+    private func resolve(_ r: WatchReceipt) {
+        receipts[r.commandID] = r
+        queued.remove(r.commandID)
+        waiters.removeValue(forKey: r.commandID)?.resume(returning: r)
+    }
+
+    func transcribe(id: String, clip: URL) async -> WatchReceipt {
+        let r = await request(WatchCommand(id: id, kind: .transcribe), clip: clip, timeout: .seconds(45))
+        // A transcript that arrives after the wait is useless: say so instead of "queued".
+        return r.code == "queued" ? WatchReceipt(commandID: id, ok: false, message: "Your iPhone isn't answering. Nothing was sent.", code: "no-host") : r
+    }
+    func ask(id: String, text: String) async -> WatchReceipt { await request(WatchCommand(id: id, kind: .askDesk, text: text), timeout: .seconds(20)) }
+
     private func apply(_ context: [String: Any]) {
         guard let s = WatchWire.decode(WatchSnapshot.self, context[WatchWire.snapshotKey]) else { return }
         snapshot = s
@@ -56,8 +121,13 @@ final class WatchStore: NSObject, WCSessionDelegate {
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) { let r = session.isReachable; Task { @MainActor in self.reachable = r } }
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext context: [String: Any]) { Task { @MainActor in self.apply(context) } }
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        if let reply = WatchWire.decode(WatchReply.self, userInfo[WatchWire.replyKey]) { Task { @MainActor in self.onReply?(reply) }; return }
         guard let r = WatchWire.decode(WatchReceipt.self, userInfo[WatchWire.receiptKey]) else { return }
-        Task { @MainActor in self.receipts[r.commandID] = r; self.queued.remove(r.commandID) }
+        Task { @MainActor in self.resolve(r) }
+    }
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        guard let reply = WatchWire.decode(WatchReply.self, message[WatchWire.replyKey]) else { return }
+        Task { @MainActor in self.onReply?(reply) }
     }
 }
 
@@ -95,7 +165,6 @@ struct WatchHome: View {
                         ForEach(s.working) { w in VStack(alignment: .leading, spacing: 2) { Text(w.title).font(.footnote).lineLimit(2); Text(w.activity.isEmpty ? w.host : w.activity).font(.caption2).foregroundStyle(.secondary).lineLimit(2) } }
                     }
                 }
-                Section { NavigationLink("Ask the desk") { AskDesk(store: store) } }
             }
             .navigationTitle("Sheep")
             .navigationDestination(for: String.self) { id in
@@ -145,22 +214,5 @@ struct CommandState: View {
         if let r = store.receipts[id] { Label(r.message, systemImage: r.ok ? "checkmark.circle" : "exclamationmark.triangle").font(.footnote).foregroundStyle(r.ok ? WInk.green : WInk.red) }
         else if store.queued.contains(id) { Label("Queued for your iPhone", systemImage: "clock").font(.footnote).foregroundStyle(WInk.amber) }
         else { ProgressView("Sending…") }
-    }
-}
-
-/// Dictate or scribble a line to the Front Desk; it goes through the iPhone as a queued input.
-struct AskDesk: View {
-    let store: WatchStore
-    @State private var text = ""
-    @State private var sent: String?
-    var body: some View {
-        VStack(spacing: 8) {
-            if let sent { CommandState(store: store, id: sent); Button("Ask again") { self.sent = nil; text = "" } }
-            else {
-                TextField("Ask the desk", text: $text)
-                Button("Send") { let c = WatchCommand(kind: .askDesk, text: text); store.send(c); sent = c.id }.disabled(text.trimmingCharacters(in: .whitespaces).isEmpty).tint(WInk.blue)
-            }
-        }
-        .navigationTitle("Desk")
     }
 }

@@ -11,6 +11,7 @@ struct SheepApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(store: AppDelegate.store)
+                .onOpenURL { url in if url.scheme == "sheep", url.host == "pair", PairingLink(url.absoluteString) != nil { AppDelegate.store.pendingLink = url.absoluteString } }
                 .preferredColorScheme(.dark)
                 .tint(Ink.blue)
         }
@@ -31,6 +32,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if let origin = args.string(forKey: "sheep.origin"), let code = args.string(forKey: "sheep.code"), !s.origins.contains(Origin.normalize(origin)) {
             Task { _ = await s.pair(origin: origin, code: code, token: nil) }
         }
+        if let link = args.string(forKey: "sheep.link"), let code = args.string(forKey: "sheep.code"), let parsed = PairingLink(link), !s.origins.contains(parsed.canonical) {
+            let token = args.string(forKey: "sheep.clientID").map { AccessToken(clientID: $0, secret: args.string(forKey: "sheep.secret") ?? "") }
+            Task { _ = await s.pair(link: link, code: code, token: token) }
+        }
         #endif
         return s
     }()
@@ -40,7 +45,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         UNUserNotificationCenter.current().delegate = self
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.refreshID, using: nil) { task in
             Self.scheduleRefresh()
-            let work = Task { @MainActor in await Self.store.refresh(); task.setTaskCompleted(success: true) }
+            let work = Task { @MainActor in PorterFollower.shared.resume(); await Self.store.refresh(); task.setTaskCompleted(success: true) }
             task.expirationHandler = { work.cancel() }
         }
         Task { @MainActor in WatchBridge.shared.start(Self.store) }
@@ -120,7 +125,7 @@ struct ConnectView: View {
                 Text("Pair this phone with an Electric Sheep host. Run the gateway on the host and read the pairing code from its owner-only state file.").font(.footnote).foregroundStyle(.secondary)
             }
             Section("Host") {
-                TextField("http://100.64.0.2:47120", text: $origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("origin")
+                TextField("sheep://pair… or http://100.64.0.2:47120", text: $origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("origin")
                 TextField("Pairing code", text: $code).textInputAutocapitalization(.characters).autocorrectionDisabled().accessibilityIdentifier("code")
             }
             Section {
@@ -128,7 +133,7 @@ struct ConnectView: View {
                     TextField("Client ID", text: $clientID).textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("Client secret", text: $secret)
                 }
-            } footer: { Text("Only for a host behind Access. Stored in the Keychain and sent only to this exact origin.") }
+            } footer: { Text("Only for a host behind Access. Stored in this iPhone's Keychain and sent only to the Cloudflare address, never on the home network and never to the watch.") }
             if let error { Section { Text(error).foregroundStyle(Ink.red).accessibilityIdentifier("pair-error") } }
             Section {
                 Button(busy ? "Pairing…" : "Pair") {
@@ -137,6 +142,7 @@ struct ConnectView: View {
                         let token = clientID.isEmpty || secret.isEmpty ? nil : AccessToken(clientID: clientID, secret: secret)
                         error = await store.pair(origin: origin, code: code, token: token)
                         busy = false
+                        if error == nil { store.pendingLink = nil }
                         if error == nil && adding { dismiss() }
                     }
                 }
@@ -144,5 +150,7 @@ struct ConnectView: View {
             }
         }
         .navigationTitle(adding ? "Add a host" : "Electric Sheep")
+        .onAppear { if let l = store.pendingLink { origin = l } }
+        .onChange(of: store.pendingLink) { _, l in if let l { origin = l } }
     }
 }

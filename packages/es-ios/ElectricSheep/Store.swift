@@ -53,6 +53,8 @@ final class Store {
 
     var hosts: [String: HostData] = [:]
     var origins: [String] = []
+    /// A sheep://pair link opened from a QR code or a tap: pre-fills the pairing screen (the code is still typed).
+    var pendingLink: String?
     var link: Link = .unpaired
     var lastError: String?
     var now: Int64 = Time.nowMs()
@@ -98,7 +100,20 @@ final class Store {
     func api(_ origin: String) -> Api {
         let key = Origin.normalize(origin)
         if let a = apis[key] { return a }
-        let a = Api(Gateway(origin: key, credentials: credentials)); apis[key] = a; return a
+        let g = Gateway(origin: key, credentials: credentials, routes: routes(key))
+        #if DEBUG
+        if let path = UserDefaults.standard.string(forKey: "sheep.routeLog") {
+            g.onAttempt = { kind, outcome in
+                let line = "\(Date().timeIntervalSince1970) \(kind.rawValue) \(outcome) local=\(NetworkPath.shared.local)\n"
+                if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() } else { try? Data(line.utf8).write(to: URL(fileURLWithPath: path)) }
+            }
+        }
+        #endif
+        let a = Api(g); apis[key] = a; return a
+    }
+    /// A host paired from a link has its routes saved (pins aren't secret); others have one origin.
+    func routes(_ origin: String) -> [HostRoute] {
+        defaults.data(forKey: "routes:\(Origin.normalize(origin))").flatMap { try? JSONDecoder().decode([HostRoute].self, from: $0) } ?? []
     }
     func hostLabel(_ origin: String) -> String { hosts[Origin.normalize(origin)]?.fleet.label ?? Origin.tag(origin) }
     func hostSymbol(_ origin: String) -> String? { Hosts.symbol(hosts[Origin.normalize(origin)]?.info?.verified) }
@@ -116,7 +131,35 @@ final class Store {
         return "Plain http is only for loopback or tailnet addresses; use https for anything else"
     }
 
+    /// Pairs one host from its link (sheep://pair?host=…&lan=…&pin=…&cf=…): one pairing for both routes,
+    /// keyed by the Cloudflare origin; the Access token is stored for that origin only (never sent on LAN).
+    /// The host must say it is the host the link names (ES_HOST_ID), or nothing is kept.
+    func pair(link text: String, code: String, token: AccessToken?) async -> String? {
+        guard let link = PairingLink(text) else { return "That pairing link isn't valid. It needs a host id and an https or pinned LAN address." }
+        let origin = link.canonical
+        let theCode = code.isEmpty ? (link.code ?? "") : code
+        guard !theCode.isEmpty else { return "Enter the pairing code." }
+        if let token, let cf = link.routes.first(where: { $0.kind == .cloudflare }) { credentials.setToken(cf.origin, token) }
+        let gateway = Gateway(origin: origin, credentials: credentials, routes: link.routes)
+        do {
+            guard try await gateway.pair(code: theCode) else { return "That code was not accepted." }
+            let id = try await Api(gateway).host().verified
+            guard id == link.hostID else { credentials.forget(origin); return "This address answered as \"\(id ?? "unknown")\", not \"\(link.hostID)\". Nothing was kept." }
+        } catch GatewayError.accessRequired {
+            return "Cloudflare Access refused. Add the service token (client ID and secret) and pair again."
+        } catch GatewayError.untrustedKey {
+            return "The home address answered with a different key than the link's. Nothing was sent to it."
+        } catch { return (error as? GatewayError)?.errorDescription ?? error.localizedDescription }
+        defaults.set(try? JSONEncoder().encode(link.routes), forKey: "routes:\(origin)")
+        apis[origin] = nil
+        if !origins.contains(origin) { origins.append(origin); hosts[origin] = HostData(origin: origin, fleet: FleetHost(origin: origin)) }
+        if origins.count == 1 { defaults.set(origin, forKey: "home") }
+        connect()
+        return nil
+    }
+
     func pair(origin raw: String, code: String, token: AccessToken?) async -> String? {
+        if raw.trimmingCharacters(in: .whitespaces).hasPrefix("sheep://") { return await pair(link: raw, code: code, token: token) }
         if let problem = Store.allowedOrigin(raw) { return problem }
         let origin = Origin.normalize(raw)
         let gateway = Gateway(origin: origin, credentials: credentials)
@@ -142,6 +185,8 @@ final class Store {
 
     func forget(_ origin: String) {
         credentials.forget(origin)
+        for r in routes(origin) { credentials.forget(r.origin) }
+        defaults.removeObject(forKey: "routes:\(origin)")
         origins.removeAll { $0 == origin }
         hosts[origin] = nil; apis[origin] = nil; streams[origin]?.cancel(); streams[origin] = nil
         if origins.isEmpty { loop?.cancel(); link = .unpaired } else { makeHome(origins[0]) }

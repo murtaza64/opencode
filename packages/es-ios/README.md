@@ -31,3 +31,29 @@ Use Xcode's toolchain (`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 
 Signing: set `DEVELOPMENT_TEAM` in `project.yml` to install on a device. The app group and
 bundle ids are `ai.opencode.sheep` and `ai.opencode.sheep.watchkitapp`.
+
+## Press and talk (watch → Porter)
+
+The watch's first page is the ask screen: one button, also pressed by double pinch (watchOS 11).
+1. Pinch: the app records in-app AAC. Pinch again, or 2 s of silence, stops it.
+2. The iPhone transcribes the clip on the host with `POST /__es/voice/transcribe` (whisper.cpp).
+   If the host can't transcribe, the watch switches to its own dictation and says so.
+3. The transcript shows for 1.5 s with Cancel, then is queued into Porter's own session, the
+   one named by `GET /es/api/frontdesk/pointer`. It never creates a session; with no pointer, the
+   watch says Porter isn't reachable.
+4. The iPhone follows that session until this request's reply is finished. Only assistant
+   messages whose parentID is this request's user message count. The iPhone relays the reply;
+   the watch taps, shows it, speaks it and shows the seconds waited. A reply found after the
+   iPhone was suspended is also posted as a notification.
+
+Siri ("Porter", the app's alternative name) and the Smart Stack widget open the ask screen
+listening. Test against the fixture Porter: `test/porter-journey.sh`. It runs the relay tests
+against real gateways (dev's, with whisper; one with whisper hidden; this branch's older one) and
+the watch simulator journey.
+
+## Home network first, Cloudflare as fallback
+
+One pairing and one host id, with two addresses. `ROUTES.md` has the design, the measured fallback
+delays and the Cloudflare plan (not yet done). Tests run on loopback only:
+`sh test/route-journey.sh` runs the SheepKit route tests and the iPhone app over the pinned LAN
+front (`../es-android/src/lan-front.ts`) and a fake Cloudflare Access edge.
