@@ -1,5 +1,5 @@
 // All view, Active section: running agents (busy, or waiting on a permission or question) are listed under Active,
-// below Needs you and Recent, never also in Recent; the count is in the header; with agents running a long Recent
+// below Needs you and above Recent, never also in Recent; the count is in the header; with agents running a long Recent
 // shows its first 8 rows and "N more in Recent", so Active stays in view; the section hides when nothing runs; rows
 // keep the Recent row layout. Status comes from the existing stream. LTR and RTL.
 // Run from packages/es-app: node test/active-section.browser.mjs [--shots DIR]
@@ -53,9 +53,9 @@ try {
   assert(!recent.includes("Running lane") && !recent.includes("Waiting on a permission"), `no duplicates: ${recent}`)
   assert.equal(recent.length, 8)
   await expect(panel.locator(".recent-more")).toHaveText(/^\d+ more in Recent$/)
-  // Order: Needs you, Recent, Active.
-  const tops = await page.evaluate(() => [".needs-you-band", ".recent-list:not(.active-list)", ".active-section"].map((selector) => document.querySelector(`nav.sidebar ${selector}`)?.getBoundingClientRect().top ?? -1))
-  assert(tops[0] >= 0 && tops[0] < tops[1] && tops[1] < tops[2], `order Needs you < Recent < Active: ${tops}`)
+  // Order: Needs you, Active, Recent.
+  const tops = await page.evaluate(() => [".needs-you-band", ".active-section", ".recent-list:not(.active-list)"].map((selector) => document.querySelector(`nav.sidebar ${selector}`)?.getBoundingClientRect().top ?? -1))
+  assert(tops[0] >= 0 && tops[0] < tops[1] && tops[1] < tops[2], `order Needs you < Active < Recent: ${tops}`)
   // Same row layout: icon slot and time column line up with Recent rows.
   const columns = await panel.evaluate((root) => [...root.querySelectorAll(".recent-list > .session-entry")].map((row) => {
     const icon = row.querySelector(".session-avatar")?.getBoundingClientRect()

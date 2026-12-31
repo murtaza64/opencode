@@ -503,6 +503,16 @@ export const UnifiedSidebar = (props: { toolbar: JSX.Element; agents: JSX.Elemen
       <Show when={tab() === "all"}>
         <Show when={props.searching} fallback={
           <>
+            {/* Agents running now: a turn in progress or waiting on a permission or question. Listed above Recent, same rows (the
+              * avatar's spinner is the live cue, the time column is how long the turn has run); hidden when none. */}
+            <Show when={active().length}>
+              <section class="active-section" aria-label={`Active, ${active().length}`}>
+                <div class="nav-heading">Active <span class="nav-heading-count" dir="ltr">{active().length}</span></div>
+                <div class="recent-list active-list">
+                  <For each={active()}>{row => row.node}</For>
+                </div>
+              </section>
+            </Show>
             <div class="recent-heading">
               <span class="nav-heading">Recent</span>
               <details class="recent-order">
@@ -531,16 +541,6 @@ export const UnifiedSidebar = (props: { toolbar: JSX.Element; agents: JSX.Elemen
               <button type="button" class="link-button nav-more recent-more" aria-expanded="false" onClick={() => setRecentExpanded(true)}>{hiddenRecent()} more in Recent</button>
             </Show>
             <Show when={!shown().length && !active().length}><div class="dim nav-empty">{queue.surfaces.error() ?? "Nothing recent yet."}</div></Show>
-            {/* Agents running now: a turn in progress or waiting on a permission or question. Same rows as Recent (the
-              * avatar's spinner is the live cue, the time column is how long the turn has run); hidden when none. */}
-            <Show when={active().length}>
-              <section class="active-section" aria-label={`Active, ${active().length}`}>
-                <div class="nav-heading">Active <span class="nav-heading-count" dir="ltr">{active().length}</span></div>
-                <div class="recent-list active-list">
-                  <For each={active()}>{row => row.node}</For>
-                </div>
-              </section>
-            </Show>
           </>
         }>{props.agents}</Show>
       </Show>

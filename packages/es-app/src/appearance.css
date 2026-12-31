@@ -808,6 +808,6 @@ body[data-companion-overlay] :is(.surface-head, .desk-evidence-head) { padding-i
 :root .recent-list .row-trailing { flex: none; margin-inline-start: auto; }
 
 /* Active (All view): agents running now, below Recent. */
-:root .active-section { margin-block-start: 8px; padding-block-start: 6px; border-block-start: 1px solid var(--surface0); }
+:root .active-section { margin-block-end: 8px; padding-block-end: 6px; border-block-end: 1px solid var(--surface0); }
 :root .recent-more { margin-inline-start: 12px; }
 :root :is(.recent-list, .pinned-section) .session-entry[data-dot=pending]::after { background: var(--pink); }
