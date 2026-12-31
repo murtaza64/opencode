@@ -18,6 +18,11 @@ const thread = (key, title, description, lanes, sessions) => ({ kind: "session",
 export const state = {
   opencode: {
     editspace: "opencode", root: "/fixture/opencode", generated_at: now / 1000, attention: [],
+    prs_at: now / 1000, prs_error: null,
+    unattached_prs: [
+      { number: 4101, title: "Fixture: pins sync over the gateway", url: "https://github.com/murtaza64/opencode/pull/4101", repo: "murtaza64/opencode", updatedAt: new Date(now - 3600_000).toISOString(), isDraft: false, state: "open", ci: "failing", ci_failing: 2, reviewDecision: "", mergeStateStatus: "BLOCKED", additions: 120, deletions: 8 },
+      { number: 4099, title: "Fixture: reports reader", url: "https://github.com/murtaza64/opencode/pull/4099", repo: "murtaza64/opencode", updatedAt: new Date(now - 86400_000).toISOString(), isDraft: false, state: "merged", ci: "passing", additions: 40, deletions: 2 },
+    ],
     threads: [
       thread("th-composer", "Composer float and steer timing", "Pin the composer while the transcript scrolls; promote steers at tool boundaries.",
         [lane("composer-float", "implementing: pinned composer passes browser fixture; wiring steer promotion", "active", "ses_composer")],

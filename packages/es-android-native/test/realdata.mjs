@@ -75,7 +75,7 @@ try {
   // Let the first full refresh land (real state responses are large).
   await waitFor((node) => node.text?.toUpperCase().startsWith("UPDATED"), "first refresh", 90_000)
   await screenshot("real-01-desk")
-  await tap(await waitFor(byId("tab-needs"), "needs"))
+  await tap(await waitFor(byId("tab-decisions"), "needs"))
   await waitFor(byId("needs"), "needs screen")
   await screenshot("real-02-needs-you")
   await tap(await waitFor(byId("tab-agents"), "agents"))

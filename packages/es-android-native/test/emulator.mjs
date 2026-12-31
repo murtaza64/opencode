@@ -154,10 +154,25 @@ try {
   await screenshot("04-desk-after-answer")
 
   // 3. full queue
-  await tap(await waitFor(byId("tab-needs"), "needs tab"))
+  await tap(await waitFor(byId("tab-decisions"), "needs tab"))
   await waitFor(byId("needs"), "needs screen")
   await screenshot("05-needs-you")
   pass("needs-you queue renders open/snoozed/history")
+  // #260: four tabs; per-tab state survives a tab switch; Front Desk is reachable from every tab.
+  await tap(await waitFor(byText("Snoozed"), "snoozed segment"))
+  await tap(await waitFor(byId("tab-prs"), "prs tab"))
+  await waitFor(byId("prs"), "prs screen")
+  await waitFor(byId("pr-4101"), "open PR row from lane state")
+  await waitFor((n) => /checks failing/.test(n["content-desc"] ?? n.text ?? ""), "PR status from the dashboard fields")
+  await waitFor(byId("pr-4099"), "recently merged PR row")
+  if (!(await nodes()).some((n) => n["resource-id"] === "open-chat")) throw new Error("Front Desk action missing on the PRs tab")
+  pass("PRs tab lists open and recently closed PRs from lane state; Front Desk action on the tab")
+  await screenshot("05b-prs")
+  await tap(await waitFor(byId("tab-decisions"), "decisions tab"))
+  await waitFor(byText("Keep the 18dvh sidebar cap on phones?"), "snoozed record still listed after a tab switch")
+  if ((await nodes()).some((n) => n.text?.includes("Delivery retry needs"))) throw new Error("Decisions fell back to Open after a tab switch")
+  await tap(await waitFor(byText("Open"), "open segment"))
+  pass("Decisions keeps its segment across tab switches")
 
   // 4. agents + steer
   await tap(await waitFor(byId("tab-agents"), "agents tab"))
@@ -197,7 +212,7 @@ try {
   await adb("shell", "input", "keyevent", "KEYCODE_BACK")
   await waitFor(byId("agents"), "back to agents")
   await tap(await waitFor(byId("agent-search-clear"), "clear relay search"))
-  await tap(await waitFor(byId("tab-desk"), "desk tab"))
+  await tap(await waitFor(byId("tab-work"), "work tab"))
   await waitFor(byText("Pinned"), "Pinned section on Home")
   await waitFor(byText("Relay (Mini receiving orchestrator)"), "relay pinned on Home")
   await waitFor(byText("Your conversations"), "Your conversations section")
@@ -276,7 +291,7 @@ try {
 
   // 4b. boards & reports: list on Home, open in the sandboxed WebView, script-rendered text visible,
   // same-prefix navigation allowed, Back walks history then closes.
-  await tap(await waitFor(byId("tab-desk"), "desk tab"))
+  await tap(await waitFor(byId("tab-work"), "work tab"))
   await tap(await scrollTo(byId("surface-fixture-board"), "surface row"))
   await waitFor(byId("surface"), "surface screen")
   await waitFor(byText("SCRIPT RENDERED 21"), "script output in WebView", 60_000)
@@ -293,7 +308,7 @@ try {
   if (fixture.writes.some((w) => w.path.includes("surface"))) throw new Error("surface flow must not write")
 
   // 5. desk conversation
-  await tap(await waitFor(byId("tab-desk"), "desk tab"))
+  await tap(await waitFor(byId("tab-work"), "work tab"))
   await type("composer", "What changed since this morning?")
   await tap(await waitFor(byId("send"), "send"))
   const created = await waitWrite((w) => w.path === "/session" && w.method === "POST", "desk session create")
@@ -353,6 +368,8 @@ try {
   await type("code", miniCode)
   await tap(await waitFor(byId("pair"), "pair mini"))
   await waitFor(byId("desk"), "home after adding host")
+  // Each tab keeps its scroll position (0.1.29): go back to the top, where the host rows live.
+  for (let i = 0; i < 4; i++) await adb("shell", "input", "swipe", "540", "600", "540", "1500", "300")
   await waitFor(byId("host-127.0.0.1"), "host rows", 60_000)
   const hostRows = (await nodes()).filter((n) => n["resource-id"] === "host-127.0.0.1")
   if (hostRows.length !== 2) throw new Error(`expected 2 host rows, saw ${hostRows.length}`)
@@ -377,7 +394,24 @@ try {
   await screenshot("23-mini-relay-send")
   await adb("shell", "input", "keyevent", "KEYCODE_BACK")
   await tap(await waitFor(byId("agent-search-clear"), "clear search"))
-  await tap(await waitFor(byId("tab-desk"), "desk tab"))
+  await tap(await waitFor(byId("tab-work"), "work tab"))
+  // 5c'. New session (#260) on an explicit host and project: create + first input land on the Mini only.
+  await tap(await waitFor(byId("tab-agents"), "agents tab"))
+  await tap(await waitFor(byId("new-session"), "new session action"))
+  await waitFor(byId("new-session-sheet"), "new session sheet")
+  await tap(await waitFor(byId("ns-host-1"), "second host chip"))
+  await tap(await waitFor(byId("ns-project-opencode"), "project chip"))
+  await type("ns-text", "Check the nightly build")
+  await hideKeyboard()
+  await tap(await waitFor(byId("ns-start"), "start"))
+  const createdOnMini = await waitWrite((w) => w.host === "mini" && w.path === "/session" && w.method === "POST" && w.body?.id?.startsWith("ses_phone_"), "session created on the Mini")
+  await until(async () => miniWrites().some((w) => w.path === `/session/${createdOnMini.body.id}/input` && w.body?.text === "Check the nightly build" && w.body?.requestID), "first input on the Mini")
+  if (fixture.writes.some((w) => w.host !== "mini" && w.path.includes(createdOnMini.body.id))) throw new Error("new session leaked to the other host")
+  await waitFor(byId("ns-done"), "started note")
+  pass("New session: explicit host + project; create and first input go to that host only")
+  await screenshot("24b-new-session")
+  await adb("shell", "input", "keyevent", "KEYCODE_BACK")
+  await tap(await waitFor(byId("tab-work"), "work tab"))
   // 5d. reports from every paired host (#259): the same id on both hosts is two rows; the Mini's
   // report opens from the Mini; a same-prefix PDF renders in-app; reads only.
   await tap(await scrollTo(byText("All 4"), "reports header across both hosts"))

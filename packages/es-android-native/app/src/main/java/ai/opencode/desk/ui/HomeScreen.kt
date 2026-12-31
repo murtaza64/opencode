@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
@@ -71,10 +72,12 @@ import ai.opencode.desk.Profiles
 import ai.opencode.desk.Surface
 import ai.opencode.desk.Nav
 import ai.opencode.desk.Route
+import ai.opencode.desk.Tabs
+import androidx.compose.ui.semantics.heading
 import ai.opencode.desk.model.AttentionRecord
 import kotlinx.coroutines.launch
 
-private enum class Tab(val label: String) { Desk("Desk"), Needs("Needs you"), Agents("Agents") }
+private enum class Tab(val label: String, val tag: String) { Work("Work", "work"), Agents("Agents", "agents"), Decisions("Decisions", "decisions"), PRs("PRs", "prs") }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,7 +90,7 @@ fun HomeScreen(store: DeskStore, nav: Nav) {
     val linked = store.deepLink
     LaunchedEffect(linked, store.open.size, store.history.size, store.snoozed.size) {
         val target = linked ?: return@LaunchedEffect
-        if (target.kind != "attention") { store.deepLink = null; nav.tab = 1; return@LaunchedEffect }
+        if (target.kind != "attention") { store.deepLink = null; nav.tab = Tabs.DECISIONS; return@LaunchedEffect }
         val found = (store.open + store.snoozed + store.history).firstOrNull { it.id == target.id } ?: return@LaunchedEffect
         staleNote = when {
             found.status != "open" -> "This was ${found.status} on another device."
@@ -105,7 +108,7 @@ fun HomeScreen(store: DeskStore, nav: Nav) {
         containerColor = Ink.Black,
         bottomBar = {
             Column {
-                if (tab == Tab.Desk) Composer(store, nav)
+                if (tab == Tab.Work) Composer(store, nav)
                 NavigationBar(containerColor = Ink.Panel, tonalElevation = 0.dp) {
                     Tab.entries.forEach { item ->
                         NavigationBarItem(
@@ -113,12 +116,14 @@ fun HomeScreen(store: DeskStore, nav: Nav) {
                             onClick = { nav.tab = item.ordinal },
                             colors = NavigationBarItemDefaults.colors(indicatorColor = Ink.Raised, selectedIconColor = Ink.Text, selectedTextColor = Ink.Text, unselectedIconColor = Ink.Muted, unselectedTextColor = Ink.Muted),
                             label = { Text(item.label) },
-                            modifier = Modifier.testTag("tab-${item.name.lowercase()}"),
+                            modifier = Modifier.testTag("tab-${item.tag}"),
                             icon = {
+                                val waiting = store.fleetOpen.count { store.filter.isEmpty() || it.editspace in store.filter }
                                 when (item) {
-                                    Tab.Desk -> Icon(Icons.Filled.Home, null)
-                                    Tab.Needs -> BadgedBox(badge = { if (store.filteredOpen.isNotEmpty()) Badge(containerColor = Ink.Amber, contentColor = Ink.Black) { Text("${store.filteredOpen.size}") } }) { Icon(Icons.Filled.Notifications, null) }
+                                    Tab.Work -> Icon(Icons.Filled.Home, null)
                                     Tab.Agents -> Icon(Icons.Filled.List, null)
+                                    Tab.Decisions -> BadgedBox(badge = { if (waiting > 0) Badge(containerColor = Ink.Amber, contentColor = Ink.Black) { Text("$waiting") } }) { Icon(Icons.Filled.Notifications, null) }
+                                    Tab.PRs -> Icon(Icons.Filled.Share, null)
                                 }
                             },
                         )
@@ -132,10 +137,14 @@ fun HomeScreen(store: DeskStore, nav: Nav) {
             onRefresh = { scope.launch { refreshing = true; store.refresh(); refreshing = false } },
             modifier = Modifier.padding(padding).fillMaxSize(),
         ) {
-            when (tab) {
-                Tab.Desk -> DeskTab(store, nav, onOpen = { selected = it.id }, onAll = { nav.tab = Tab.Needs.ordinal })
-                Tab.Needs -> NeedsTab(store, onOpen = { selected = it.id })
-                Tab.Agents -> AgentsTab(store, nav)
+            Column(Modifier.fillMaxSize()) {
+                TopRow(store, nav, tab.label)
+                when (tab) {
+                    Tab.Work -> DeskTab(store, nav, onOpen = { selected = it.id }, onAll = { nav.tab = Tabs.DECISIONS })
+                    Tab.Agents -> AgentsTab(store, nav)
+                    Tab.Decisions -> NeedsTab(store, nav, onOpen = { selected = it.id })
+                    Tab.PRs -> PullRequestsTab(store, nav)
+                }
             }
         }
     }
@@ -150,7 +159,7 @@ private fun DeskTab(store: DeskStore, nav: Nav, onOpen: (AttentionRecord) -> Uni
     val agents = store.filteredAgents
     val working = agents.filter { it.busy }
     val recent = store.history.filter { store.filter.isEmpty() || it.editspace in store.filter }.take(3)
-    LazyColumn(Modifier.fillMaxSize().testTag("desk"), contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(Modifier.fillMaxSize().testTag("desk"), state = nav.lists[Tabs.WORK], contentPadding = PaddingValues(bottom = 24.dp)) {
         item { Pulse(store, nav) }
         item { ProjectChips(store) }
         if (open.isNotEmpty()) {
@@ -203,41 +212,7 @@ private fun Pulse(store: DeskStore, nav: Nav) {
     val agents = store.filteredAgents
     val open = store.filteredOpen
     val blocked = open.count { it.kind == "blocker" }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Desk", style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.width(12.dp))
-            Label("conversation →", color = Ink.Blue, modifier = Modifier.clickable { nav.push(Route.Chat) }.padding(4.dp).testTag("open-chat"))
-            Spacer(Modifier.width(8.dp))
-            ProfileSwitchAction(store)
-            Spacer(Modifier.weight(1f))
-            val profile = Profiles.profileSuffix(store.profiles.current, store.profileSwitch.let { if (it.visible) listOf(Profiles.Target(it.label.orEmpty(), !store.profiles.current.managed)) else emptyList() })
-            val (base, color) = when (store.link) {
-                Link.Online -> "updated ${age(store.now, store.updatedAt)}" to Ink.Muted
-                Link.Connecting -> "connecting" to Ink.Amber
-                Link.Offline -> "offline · ${store.lastError?.take(40) ?: "retrying"}" to Ink.Red
-                Link.Access -> "behind Cloudflare Access" to Ink.Red
-                Link.Unpaired -> "unpaired" to Ink.Red
-            }
-            val text = if (profile != null) "$profile · $base" else base
-            // The connection label doubles as the only settings surface: refresh or forget the pairing.
-            var menu by rememberSaveable { mutableStateOf(false) }
-            val scope = rememberCoroutineScope()
-            Box {
-                Label(text, color = color, modifier = Modifier.clickable { menu = true }.padding(4.dp).testTag("link"))
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Ink.Raised) {
-                    DropdownMenuItem(text = { Text("Refresh now") }, onClick = { menu = false; scope.launch { store.refresh() } })
-                    DropdownMenuItem(text = { Text("Notifications") }, onClick = { menu = false; nav.push(Route.Settings) }, modifier = Modifier.testTag("settings"))
-                    DropdownMenuItem(text = { Text("Add a host") }, onClick = { menu = false; nav.push(Route.AddHost) }, modifier = Modifier.testTag("add-host"))
-                    DropdownMenuItem(text = { Text(store.gateway.origin, style = MaterialTheme.typography.labelMedium) }, onClick = { menu = false }, enabled = false)
-                    store.gateway.savedOrigins.filter { it != ai.opencode.desk.DeskPointers.normalize(store.gateway.origin) }.forEach { other ->
-                        DropdownMenuItem(text = { Text("Switch to $other", style = MaterialTheme.typography.bodyMedium) }, onClick = { menu = false; store.switchOrigin(other) }, modifier = Modifier.testTag("switch-origin"))
-                    }
-                    if (store.link == Link.Access) DropdownMenuItem(text = { Text("This server is behind Cloudflare Access. Forget the pairing to enter a service token.", style = MaterialTheme.typography.bodyMedium) }, onClick = { menu = false }, enabled = false)
-                    DropdownMenuItem(text = { Text("Forget this host", color = Ink.Red) }, onClick = { menu = false; store.unpair() }, modifier = Modifier.testTag("unpair"))
-                }
-            }
-        }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 2.dp)) {
         Spacer(Modifier.height(10.dp))
         val work = store.workToday
         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -319,18 +294,17 @@ private fun DecidedRow(record: AttentionRecord, now: Long, onClick: () -> Unit) 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NeedsTab(store: DeskStore, onOpen: (AttentionRecord) -> Unit) {
-    var view by rememberSaveable { mutableStateOf(0) }
-    val lists = listOf(store.filteredOpen, store.snoozed, store.history).map { list -> list.filter { store.filter.isEmpty() || it.editspace in store.filter } }
-    LazyColumn(Modifier.fillMaxSize().testTag("needs"), contentPadding = PaddingValues(bottom = 24.dp)) {
+private fun NeedsTab(store: DeskStore, nav: Nav, onOpen: (AttentionRecord) -> Unit) {
+    val view = nav.decisionsView
+    // Open spans every reachable host; each row names its host and acts there.
+    val lists = listOf(store.fleetOpen, store.snoozed, store.history).map { list -> list.filter { store.filter.isEmpty() || it.editspace in store.filter } }
+    LazyColumn(Modifier.fillMaxSize().testTag("needs"), state = nav.lists[Tabs.DECISIONS], contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            Column(Modifier.padding(horizontal = 20.dp).padding(top = 12.dp)) {
-                Text("Needs you", style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.height(12.dp))
+            Column(Modifier.padding(horizontal = 20.dp).padding(top = 4.dp)) {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf("Open", "Snoozed", "History").forEachIndexed { index, label ->
                         SegmentedButton(
-                            selected = view == index, onClick = { view = index },
+                            selected = view == index, onClick = { nav.decisionsView = index },
                             shape = SegmentedButtonDefaults.itemShape(index, 3),
                             colors = SegmentedButtonDefaults.colors(activeContainerColor = Ink.Raised, activeContentColor = Ink.Text, inactiveContainerColor = Ink.Black, inactiveContentColor = Ink.Muted),
                         ) { Text("$label ${lists[index].size}", maxLines = 1) }
@@ -348,7 +322,7 @@ private fun NeedsTab(store: DeskStore, onOpen: (AttentionRecord) -> Unit) {
         if (list.isEmpty()) item { Text(listOf("Nothing waiting on you.", "Nothing snoozed.", "No history yet.")[view], style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(20.dp)) }
         items(list, key = { it.id }) { record ->
             if (view == 2) DecidedRow(record, store.now, onClick = { onOpen(record) })
-            else AttentionRow(record, store.now, onClick = { onOpen(record) }, host = store.host)
+            else AttentionRow(record, store.now, onClick = { onOpen(record) }, host = store.hostFor(record.origin))
         }
     }
 }
@@ -358,11 +332,15 @@ private fun NeedsTab(store: DeskStore, onOpen: (AttentionRecord) -> Unit) {
 @Composable
 private fun AgentsTab(store: DeskStore, nav: Nav) {
     val groups = store.searchedAgents.groupBy { it.editspace }
-    LazyColumn(Modifier.fillMaxSize().testTag("agents"), contentPadding = PaddingValues(bottom = 24.dp)) {
+    var starting by rememberSaveable { mutableStateOf(false) }
+    if (starting) NewSessionSheet(store, onDismiss = { starting = false })
+    LazyColumn(Modifier.fillMaxSize().testTag("agents"), state = nav.lists[Tabs.AGENTS], contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            Column(Modifier.padding(horizontal = 20.dp).padding(top = 12.dp)) {
-                Text("Agents", style = MaterialTheme.typography.titleLarge)
-                Label("${store.filteredAgents.count { it.busy }} working · ${store.filteredAgents.size} lanes")
+            Column(Modifier.padding(horizontal = 20.dp).padding(top = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Label("${store.filteredAgents.count { it.busy }} working · ${store.filteredAgents.size} lanes", modifier = Modifier.weight(1f))
+                    Label("+ new session", color = Ink.Blue, modifier = Modifier.clickable { starting = true }.padding(6.dp).testTag("new-session"))
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextField(
                         value = store.agentQuery, onValueChange = { store.agentQuery = it },
@@ -506,5 +484,48 @@ internal fun SurfaceRow(surface: Surface, now: Long, onClick: () -> Unit, store:
             Label(listOfNotNull(store?.takeIf { it.fleet.size > 1 }?.hostLabel(surface.origin), surface.owner, surface.purpose, surface.health.detail ?: surface.health.state.takeIf { it != "ok" }).joinToString(" · "))
         }
         Label(age(now, surface.updated_at))
+    }
+}
+
+// One header for every tab: the tab's name, the Front Desk action, the profile switch and the
+// connection label, which doubles as the settings and hosts menu.
+@Composable
+private fun TopRow(store: DeskStore, nav: Nav, title: String) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+            Spacer(Modifier.width(12.dp))
+            // Front Desk is one tap from every tab (#260).
+            Label("front desk →", color = Ink.Blue, modifier = Modifier.clickable { nav.push(Route.Chat) }.padding(4.dp).testTag("open-chat"))
+            Spacer(Modifier.width(8.dp))
+            ProfileSwitchAction(store)
+            Spacer(Modifier.weight(1f))
+            val profile = Profiles.profileSuffix(store.profiles.current, store.profileSwitch.let { if (it.visible) listOf(Profiles.Target(it.label.orEmpty(), !store.profiles.current.managed)) else emptyList() })
+            val (base, color) = when (store.link) {
+                Link.Online -> "updated ${age(store.now, store.updatedAt)}" to Ink.Muted
+                Link.Connecting -> "connecting" to Ink.Amber
+                Link.Offline -> "offline · ${store.lastError?.take(40) ?: "retrying"}" to Ink.Red
+                Link.Access -> "behind Cloudflare Access" to Ink.Red
+                Link.Unpaired -> "unpaired" to Ink.Red
+            }
+            val text = if (profile != null) "$profile · $base" else base
+            // The connection label doubles as the only settings surface: refresh or forget the pairing.
+            var menu by rememberSaveable { mutableStateOf(false) }
+            val scope = rememberCoroutineScope()
+            Box {
+                Label(text, color = color, modifier = Modifier.clickable { menu = true }.padding(4.dp).testTag("link"))
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Ink.Raised) {
+                    DropdownMenuItem(text = { Text("Refresh now") }, onClick = { menu = false; scope.launch { store.refresh() } })
+                    DropdownMenuItem(text = { Text("Notifications") }, onClick = { menu = false; nav.push(Route.Settings) }, modifier = Modifier.testTag("settings"))
+                    DropdownMenuItem(text = { Text("Add a host") }, onClick = { menu = false; nav.push(Route.AddHost) }, modifier = Modifier.testTag("add-host"))
+                    DropdownMenuItem(text = { Text(store.gateway.origin, style = MaterialTheme.typography.labelMedium) }, onClick = { menu = false }, enabled = false)
+                    store.gateway.savedOrigins.filter { it != ai.opencode.desk.DeskPointers.normalize(store.gateway.origin) }.forEach { other ->
+                        DropdownMenuItem(text = { Text("Switch to $other", style = MaterialTheme.typography.bodyMedium) }, onClick = { menu = false; store.switchOrigin(other) }, modifier = Modifier.testTag("switch-origin"))
+                    }
+                    if (store.link == Link.Access) DropdownMenuItem(text = { Text("This server is behind Cloudflare Access. Forget the pairing to enter a service token.", style = MaterialTheme.typography.bodyMedium) }, onClick = { menu = false }, enabled = false)
+                    DropdownMenuItem(text = { Text("Forget this host", color = Ink.Red) }, onClick = { menu = false; store.unpair() }, modifier = Modifier.testTag("unpair"))
+                }
+            }
+        }
     }
 }

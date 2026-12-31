@@ -729,6 +729,29 @@ class DeskStore(app: Application) : AndroidViewModel(app) {
         return runCatching { apiFor(agent.origin).cancelInput(session.id, session.directory, requestID) }.onSuccess { durable.remove(agent.origin.ifBlank { gateway.origin }, requestID); load(agent) }
     }
 
+    // ---- PRs (#260) ----
+    private val statesByOrigin: Map<String, Map<String, StateResponse>> get() =
+        mapOf(gateway.origin to states.toMap()) + secondaries.associateWith { remoteStates[DeskPointers.normalize(it)].orEmpty() }
+    val pullRequests: List<PullRequests.Row> get() = PullRequests.rows(statesByOrigin).filter { filter.isEmpty() || it.editspace in filter }
+    val pullRequestsUnavailable: String? get() = PullRequests.unavailable(statesByOrigin)
+
+    // ---- New session (#260): explicit host and project, never "the current" one ----
+    // Projects a host can start work in: editspaces whose state carries a root.
+    fun projectsOn(origin: String): List<Pair<String, String>> =
+        (statesByOrigin.entries.firstOrNull { DeskPointers.normalize(it.key) == DeskPointers.normalize(origin) }?.value.orEmpty())
+            .mapNotNull { (es, st) -> st.root.takeIf { it.isNotBlank() }?.let { es to it } }.sortedBy { it.first }
+
+    // Creates the session with a client-chosen id (a retry adopts it, never duplicates) and queues the
+    // first message with a fixed requestID. Returns the session id.
+    suspend fun newSession(origin: String, editspace: String, text: String, id: String = NewSession.id()): Result<String> = runCatching {
+        val root = projectsOn(origin).firstOrNull { it.first == editspace }?.second ?: error("$editspace is not on ${hostLabel(origin)}")
+        apiFor(origin).createSession(root, id, NewSession.title(text), null)
+        id
+    }.onSuccess { sid ->
+        send(sid, projectsOn(origin).first { it.first == editspace }.second, text.trim(), "queue", origin = origin)
+        nudges.tryEmit(Unit)
+    }
+
     // ---- front desk ----
     // The desk is a plain Core session with agent `front-desk`, one per gateway, created
     // lazily with a client-chosen id so a lost response never duplicates it. The pointer

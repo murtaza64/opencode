@@ -18,10 +18,22 @@ sealed interface Route {
     data object Reports : Route
 }
 
+object Tabs {
+    const val WORK = 0
+    const val AGENTS = 1
+    const val DECISIONS = 2
+    const val PRS = 3
+    const val COUNT = 4
+}
+
 class Nav {
     val stack = mutableStateListOf<Route>(Route.Home)
-    // Home's selected tab lives here so Back from a detail screen lands on the same tab.
-    var tab by mutableStateOf(0)
+    // Home's selected tab lives here so Back from a detail screen lands on the same tab (#260:
+    // Work / Agents / Decisions / PRs). Per-tab view state lives here too, so it survives Back,
+    // tab switches and rotation (the activity handles configuration changes itself).
+    var tab by mutableStateOf(Tabs.WORK)
+    var decisionsView by mutableStateOf(0)
+    val lists = List(Tabs.COUNT) { androidx.compose.foundation.lazy.LazyListState() }
     // Direction of the last change, read by the screen transition. It cannot be derived from
     // the stack at animation time: after a pop the outgoing route is no longer in the stack.
     var forward by mutableStateOf(true)

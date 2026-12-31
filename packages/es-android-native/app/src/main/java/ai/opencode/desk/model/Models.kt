@@ -26,6 +26,32 @@ data class StateResponse(
     val threads: List<Thread> = emptyList(),
     val sessions: List<DashSession> = emptyList(),
     val attention: List<DigestAttention> = emptyList(),
+    // The user's PRs in this editspace's repos (dashboard collect_prs); null prs_at = not collected yet.
+    val unattached_prs: List<PullRequest> = emptyList(),
+    val prs_at: Double? = null,
+    val prs_error: String? = null,
+)
+
+// One PR as the dashboard reports it (gh search + normalize_pr_detail). Every field optional:
+// the detail half is absent when `gh pr view` failed.
+@Serializable
+data class PullRequest(
+    val number: Int = 0,
+    val title: String = "",
+    val url: String = "",
+    val repo: String = "",
+    val updatedAt: String = "",
+    val isDraft: Boolean = false,
+    val state: String = "",
+    val ci: String = "",
+    val ci_failing: Int = 0,
+    val reviewDecision: String = "",
+    val mergeStateStatus: String = "",
+    val autoMerge: Boolean = false,
+    val headRefName: String = "",
+    val additions: Int? = null,
+    val deletions: Int? = null,
+    val review_requested: List<String> = emptyList(),
 )
 
 @Serializable
@@ -38,6 +64,7 @@ data class Thread(
     val lanes: List<LaneRecord> = emptyList(),
     val sessions: List<DashSession> = emptyList(),
     val activity: Double? = null,
+    val prs: List<PullRequest> = emptyList(),
 )
 
 @Serializable
