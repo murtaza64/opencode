@@ -161,6 +161,8 @@ export interface Interface {
   >
   /** The session's /btw side threads, newest first. */
   readonly listSides: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info[], NotFoundError>
+  /** fork(session-umbrella): unarchived sessions at or under a directory, newest first. */
+  readonly listUnder: (root: string) => Effect.Effect<SessionSchema.Info[]>
   readonly sideParent: SessionStore.Interface["sideParent"]
   readonly environment: (input: {
     readonly sessionID: SessionSchema.ID
@@ -496,6 +498,7 @@ const layer = Layer.effect(
         yield* bus.remove(sessionID)
         yield* Effect.forEach(children, (child) => result.remove(child.id), { concurrency: 1, discard: true })
       }),
+      listUnder: (root) => store.listUnder(root),
       list: Effect.fn("Session.list")(function* (input = {}) {
         const filter =
           input.cursor === undefined

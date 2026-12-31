@@ -199,6 +199,8 @@ import type {
   ProjectListOutput,
   ProjectUpdateInput,
   ProjectUpdateOutput,
+  UmbrellaSessionListInput,
+  UmbrellaSessionListOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -2816,6 +2818,22 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ),
+    },
+    umbrella: {
+      session: {
+        list: (input: UmbrellaSessionListInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: UmbrellaSessionListOutput }>(
+            {
+              method: "GET",
+              path: `/api/umbrella/session`,
+              query: { directory: input["directory"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+      },
     },
     form: {
       list: (input?: FormListInput, requestOptions?: RequestOptions) =>

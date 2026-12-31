@@ -9932,6 +9932,68 @@
         }
       }
     },
+    "/api/umbrella/session": {
+      "get": {
+        "tags": ["umbrella"],
+        "operationId": "umbrella.session.list",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/AbsolutePath"
+            },
+            "required": true,
+            "description": "Any directory inside the umbrella. Where it sits never changes which sessions are returned."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/UmbrellaSession"
+                      }
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "List unarchived sessions across every member directory of the umbrella containing the given directory, newest first. Returns an empty list when the directory belongs to no umbrella.",
+        "summary": "List sessions across the umbrella"
+      }
+    },
     "/api/form": {
       "get": {
         "tags": ["form"],
@@ -32469,6 +32531,117 @@
         "required": ["type", "text"],
         "additionalProperties": false
       },
+      "UmbrellaMember": {
+        "type": "object",
+        "properties": {
+          "directory": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["root", "sidecar", "lane", "mirror"]
+          }
+        },
+        "required": ["directory", "label", "kind"],
+        "additionalProperties": false
+      },
+      "UmbrellaSession": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "parentID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "fork": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "boundary": {
+                "$ref": "#/components/schemas/Session.ForkBoundary"
+              }
+            },
+            "required": ["sessionID", "boundary"],
+            "additionalProperties": false
+          },
+          "projectID": {
+            "$ref": "#/components/schemas/Project.ID"
+          },
+          "agent": {
+            "$ref": "#/components/schemas/Agent.ID"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Money.USD"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenUsage.Info"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": ["succeeded", "failed", "interrupted"]
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              },
+              "updated": {
+                "type": "number"
+              },
+              "busy": {
+                "type": "number"
+              },
+              "idle": {
+                "type": "number"
+              },
+              "viewed": {
+                "type": "number"
+              },
+              "archived": {
+                "type": "number"
+              }
+            },
+            "required": ["created", "updated"],
+            "additionalProperties": false
+          },
+          "title": {
+            "type": "string"
+          },
+          "subpath": {
+            "$ref": "#/components/schemas/RelativePath"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/Session.Metadata"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/Permission.Ruleset"
+          },
+          "revert": {
+            "$ref": "#/components/schemas/Session.Revert"
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.PublicRef"
+          },
+          "umbrella": {
+            "type": "string"
+          },
+          "member": {
+            "$ref": "#/components/schemas/UmbrellaMember"
+          }
+        },
+        "required": ["id", "projectID", "cost", "tokens", "time", "location", "umbrella", "member"],
+        "additionalProperties": false
+      },
       "UnauthorizedErrorEncoded": {
         "type": "object",
         "properties": {
@@ -38667,6 +38840,10 @@
     {
       "name": "project",
       "description": "Project routes."
+    },
+    {
+      "name": "umbrella",
+      "description": "Fork: es-declared logical project grouping."
     },
     {
       "name": "form",

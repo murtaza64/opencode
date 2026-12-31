@@ -2083,6 +2083,51 @@ export interface ProjectApi<E = never> {
   readonly update: ProjectUpdateOperation<E>
 }
 
+export type UmbrellaSessionListInput = { readonly directory: AbsolutePath }
+export type UmbrellaSessionListOutput = ReadonlyArray<{
+  readonly id: Session.ID
+  readonly parentID?: Session.ID | undefined
+  readonly fork?: { readonly sessionID: Session.ID; readonly boundary: Session.ForkBoundary } | undefined
+  readonly projectID: Project.ID
+  readonly agent?: Agent.ID | undefined
+  readonly model?: Model.Ref | undefined
+  readonly cost: Money.USD
+  readonly tokens: {
+    readonly input: number
+    readonly output: number
+    readonly reasoning: number
+    readonly cache: { readonly read: number; readonly write: number }
+  }
+  readonly outcome?: "succeeded" | "failed" | "interrupted" | undefined
+  readonly time: {
+    readonly created: DateTime.Utc
+    readonly updated: DateTime.Utc
+    readonly busy?: DateTime.Utc | undefined
+    readonly idle?: DateTime.Utc | undefined
+    readonly viewed?: DateTime.Utc | undefined
+    readonly archived?: DateTime.Utc | undefined
+  }
+  readonly title?: string | undefined
+  readonly subpath?: RelativePath | undefined
+  readonly metadata?: Session.Metadata | undefined
+  readonly permissions?: Permission.Ruleset | undefined
+  readonly revert?: Session.Revert | undefined
+  readonly location: Location.PublicRef
+  readonly umbrella: string
+  readonly member: {
+    readonly directory: string
+    readonly label: string
+    readonly kind: "root" | "sidecar" | "lane" | "mirror"
+  }
+}>
+export type UmbrellaSessionListOperation<E = never> = (
+  input: UmbrellaSessionListInput,
+) => Effect.Effect<UmbrellaSessionListOutput, E>
+
+export interface UmbrellaApi<E = never> {
+  readonly session: { readonly list: UmbrellaSessionListOperation<E> }
+}
+
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type FormListOutput = { readonly location: Location.PublicRef; readonly data: ReadonlyArray<Form.Info> }
 export type FormListOperation<E = never> = (input?: FormListInput) => Effect.Effect<FormListOutput, E>
@@ -3659,6 +3704,7 @@ export interface AppApi<E = never> {
   readonly mcp: McpApi<E>
   readonly credential: CredentialApi<E>
   readonly project: ProjectApi<E>
+  readonly umbrella: UmbrellaApi<E>
   readonly form: FormApi<E>
   readonly permission: PermissionApi<E>
   readonly file: FileApi<E>

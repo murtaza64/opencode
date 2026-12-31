@@ -47,7 +47,7 @@ const SessionActive = Schema.Struct({
   type: Schema.Literal("running"),
 }).annotate({ identifier: "SessionActive" })
 
-const PublicSessionInfo = Schema.Struct({
+export const PublicSessionInfo = Schema.Struct({
   ...Struct.omit(Session.Info.fields, ["location"]),
   location: Location.PublicRef,
 }).annotate({ identifier: "Session.Info" })

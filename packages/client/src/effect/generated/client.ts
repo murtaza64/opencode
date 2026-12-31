@@ -203,6 +203,8 @@ import type {
   ProjectListOutput,
   ProjectUpdateInput,
   ProjectUpdateOutput,
+  UmbrellaSessionListInput,
+  UmbrellaSessionListOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -1518,6 +1520,18 @@ const adaptGroupProject = (raw: RawClient["server.project"]) => ({
   update: EndpointProjectUpdate(raw),
 })
 
+const EndpointUmbrellaSessionList = (raw: RawClient["server.umbrella"]) => (input: UmbrellaSessionListInput) =>
+  preserveEffect<UmbrellaSessionListOutput>()(
+    raw["umbrella.session.list"]({ query: { directory: input["directory"] } }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const adaptGroupUmbrella = (raw: RawClient["server.umbrella"]) => ({
+  session: { list: EndpointUmbrellaSessionList(raw) },
+})
+
 const EndpointFormList = (raw: RawClient["server.form"]) => (input?: FormListInput) =>
   preserveEffect<FormListOutput>()(
     raw["form.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
@@ -2595,6 +2609,7 @@ const adaptClient = (raw: RawClient) => {
     mcp: adaptGroupMcp(raw["server.mcp"]),
     credential: adaptGroupCredential(raw["server.credential"]),
     project: adaptGroupProject(raw["server.project"]),
+    umbrella: adaptGroupUmbrella(raw["server.umbrella"]),
     form: adaptGroupForm(raw["server.form"]),
     permission: adaptGroupPermission(raw["server.permission"]),
     file: adaptGroupFile(raw["server.fs"]),

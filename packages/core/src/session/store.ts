@@ -62,6 +62,8 @@ export interface Interface {
   readonly listSides: (sessionID: Session.ID) => Effect.Effect<Session.Info[]>
   readonly sideParent: (sessionID: Session.ID) => Effect.Effect<Session.ID | undefined>
   readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
+  /** fork(session-umbrella): unarchived sessions at or under a directory, newest first. */
+  readonly listUnder: (root: string) => Effect.Effect<Session.Info[]>
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   readonly context: (sessionID: Session.ID) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   /** The model the Session's latest assistant message ran on, read without loading the message. */
@@ -269,6 +271,26 @@ const layer = Layer.effect(
           Effect.orDie,
         )
         return (direction === "previous" ? rows.toReversed() : rows).map((row) => fromRow(row))
+      }),
+      // fork(session-umbrella): a range scan instead of LIKE, so % and _ in a path stay literal.
+      listUnder: Effect.fn("SessionStore.listUnder")(function* (root) {
+        const base = root.length > 1 ? root.replace(/\/+$/, "") : root
+        const lower = base === "/" ? "/" : `${base}/`
+        const upper = `${lower.slice(0, -1)}0`
+        const rows = yield* db
+          .select()
+          .from(SessionTable)
+          .where(
+            and(
+              sql`(${SessionTable.fork_session_id} IS NULL OR ${SessionTable.metadata} IS NULL OR json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) IS NOT 'true')`,
+              sql`(${SessionTable.directory} = ${base} OR (${SessionTable.directory} >= ${lower} AND ${SessionTable.directory} < ${upper}))`,
+              isNull(SessionTable.time_archived),
+            ),
+          )
+          .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
+          .all()
+          .pipe(Effect.orDie)
+        return rows.map((row) => fromRow(row))
       }),
       messages: Effect.fn("SessionStore.messages")(function* (input) {
         return (yield* SessionHistory.decodeMessageRows(db, yield* messageRows(input))).map((message) =>
