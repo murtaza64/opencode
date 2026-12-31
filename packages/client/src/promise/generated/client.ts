@@ -201,6 +201,12 @@ import type {
   ProjectUpdateOutput,
   UmbrellaSessionListInput,
   UmbrellaSessionListOutput,
+  SupersessionGetInput,
+  SupersessionGetOutput,
+  SupersessionRequestInput,
+  SupersessionRequestOutput,
+  SupersessionCancelInput,
+  SupersessionCancelOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -2109,7 +2115,7 @@ export function make(options: ClientOptions) {
             method: "DELETE",
             path: `/api/session/${encodeURIComponent(input.sessionID)}`,
             successStatus: 204,
-            declaredStatuses: [400, 401, 404],
+            declaredStatuses: [400, 401, 404, 409],
             empty: true,
           },
           requestOptions,
@@ -2834,6 +2840,42 @@ export function make(options: ClientOptions) {
             requestOptions,
           ).then((value) => value.data),
       },
+    },
+    supersession: {
+      get: (input: SupersessionGetInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SupersessionGetOutput }>(
+          {
+            method: "GET",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/supersede`,
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      request: (input: SupersessionRequestInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SupersessionRequestOutput }>(
+          {
+            method: "POST",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/supersede`,
+            body: { successor: input["successor"], scope: input["scope"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      cancel: (input: SupersessionCancelInput, requestOptions?: RequestOptions) =>
+        request<SupersessionCancelOutput>(
+          {
+            method: "DELETE",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/supersede`,
+            successStatus: 204,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: true,
+          },
+          requestOptions,
+        ),
     },
     form: {
       list: (input?: FormListInput, requestOptions?: RequestOptions) =>

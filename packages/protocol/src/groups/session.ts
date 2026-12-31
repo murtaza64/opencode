@@ -292,12 +292,13 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       HttpApiEndpoint.delete("session.remove", "/api/session/:sessionID", {
         params: { sessionID: Session.ID },
         success: HttpApiSchema.NoContent,
-        error: SessionNotFoundError,
+        error: [SessionNotFoundError, ConflictError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "session.remove",
           summary: "Delete session",
-          description: "Delete a session and its child sessions.",
+          description:
+            "Delete a session and its child sessions. Fails with 409 while a handoff fence names the session as a successor.",
         }),
       ),
     )

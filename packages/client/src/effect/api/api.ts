@@ -2128,6 +2128,42 @@ export interface UmbrellaApi<E = never> {
   readonly session: { readonly list: UmbrellaSessionListOperation<E> }
 }
 
+export type SupersessionGetInput = { readonly sessionID: Session.ID }
+export type SupersessionGetOutput = {
+  readonly sessionID: Session.ID
+  readonly successor: Session.ID
+  readonly state: "pending" | "committed"
+} | null
+export type SupersessionGetOperation<E = never> = (
+  input: SupersessionGetInput,
+) => Effect.Effect<SupersessionGetOutput, E>
+
+export type SupersessionRequestInput = {
+  readonly sessionID: Session.ID
+  readonly successor: Session.ID
+  readonly scope?: ("same-directory" | "cross-directory") | undefined
+}
+export type SupersessionRequestOutput = {
+  readonly sessionID: Session.ID
+  readonly successor: Session.ID
+  readonly state: "pending" | "committed"
+}
+export type SupersessionRequestOperation<E = never> = (
+  input: SupersessionRequestInput,
+) => Effect.Effect<SupersessionRequestOutput, E>
+
+export type SupersessionCancelInput = { readonly sessionID: Session.ID }
+export type SupersessionCancelOutput = void
+export type SupersessionCancelOperation<E = never> = (
+  input: SupersessionCancelInput,
+) => Effect.Effect<SupersessionCancelOutput, E>
+
+export interface SupersessionApi<E = never> {
+  readonly get: SupersessionGetOperation<E>
+  readonly request: SupersessionRequestOperation<E>
+  readonly cancel: SupersessionCancelOperation<E>
+}
+
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type FormListOutput = { readonly location: Location.PublicRef; readonly data: ReadonlyArray<Form.Info> }
 export type FormListOperation<E = never> = (input?: FormListInput) => Effect.Effect<FormListOutput, E>
@@ -3705,6 +3741,7 @@ export interface AppApi<E = never> {
   readonly credential: CredentialApi<E>
   readonly project: ProjectApi<E>
   readonly umbrella: UmbrellaApi<E>
+  readonly supersession: SupersessionApi<E>
   readonly form: FormApi<E>
   readonly permission: PermissionApi<E>
   readonly file: FileApi<E>

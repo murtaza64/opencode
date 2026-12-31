@@ -208,6 +208,18 @@ export interface ToolStateChange {
   readonly remove: ReadonlyArray<string>
 }
 
+// fork(session-supersession): one row closes a session in favour of a successor. `pending` lets the
+// running execution settle; `committed` is final. See session/supersession.ts.
+export const SessionSupersessionTable = sqliteTable("session_supersession", {
+  session_id: text()
+    .$type<Session.ID>()
+    .primaryKey()
+    .references(() => SessionTable.id, { onDelete: "cascade" }),
+  successor_id: text().$type<Session.ID>().notNull(),
+  state: text().$type<"pending" | "committed">().notNull(),
+  time_committed: integer(),
+})
+
 export const ToolBlobTable = sqliteTable("tool_blob", {
   hash: text().primaryKey(),
   value: text({ mode: "json" }).notNull().$type<ToolDefinitionInput>(),

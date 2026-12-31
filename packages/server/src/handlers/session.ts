@@ -246,7 +246,14 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.remove",
         Effect.fnUntraced(function* (ctx) {
-          yield* session.remove(ctx.params.sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          yield* session.remove(ctx.params.sessionID).pipe(
+            Effect.catchTag("Session.NotFoundError", missingSession),
+            // fork(session-supersession)
+            Effect.catchTag(
+              "Session.SupersessionSuccessorError",
+              (error) => new ConflictError({ resource: error.sessionID, message: error.message }),
+            ),
+          )
           return HttpApiSchema.NoContent.make()
         }),
       )

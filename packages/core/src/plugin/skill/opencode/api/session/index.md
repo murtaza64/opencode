@@ -53,7 +53,7 @@ Returns: nothing
 
 ## DELETE /api/session/{sessionID}
 
-Delete a session and its child sessions.
+Delete a session and its child sessions. Fails with 409 while a handoff fence names the session as a successor.
 
 Returns: nothing
 

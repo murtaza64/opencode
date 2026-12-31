@@ -205,6 +205,12 @@ import type {
   ProjectUpdateOutput,
   UmbrellaSessionListInput,
   UmbrellaSessionListOutput,
+  SupersessionGetInput,
+  SupersessionGetOutput,
+  SupersessionRequestInput,
+  SupersessionRequestOutput,
+  SupersessionCancelInput,
+  SupersessionCancelOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -1532,6 +1538,38 @@ const adaptGroupUmbrella = (raw: RawClient["server.umbrella"]) => ({
   session: { list: EndpointUmbrellaSessionList(raw) },
 })
 
+const EndpointSupersessionGet = (raw: RawClient["server.supersession"]) => (input: SupersessionGetInput) =>
+  preserveEffect<SupersessionGetOutput>()(
+    raw["session.supersession.get"]({ params: { sessionID: input["sessionID"] } }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const EndpointSupersessionRequest = (raw: RawClient["server.supersession"]) => (input: SupersessionRequestInput) =>
+  preserveEffect<SupersessionRequestOutput>()(
+    raw["session.supersession.request"]({
+      params: { sessionID: input["sessionID"] },
+      payload: { successor: input["successor"], scope: input["scope"] },
+    }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const EndpointSupersessionCancel = (raw: RawClient["server.supersession"]) => (input: SupersessionCancelInput) =>
+  preserveEffect<SupersessionCancelOutput>()(
+    raw["session.supersession.cancel"]({ params: { sessionID: input["sessionID"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const adaptGroupSupersession = (raw: RawClient["server.supersession"]) => ({
+  get: EndpointSupersessionGet(raw),
+  request: EndpointSupersessionRequest(raw),
+  cancel: EndpointSupersessionCancel(raw),
+})
+
 const EndpointFormList = (raw: RawClient["server.form"]) => (input?: FormListInput) =>
   preserveEffect<FormListOutput>()(
     raw["form.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
@@ -2610,6 +2648,7 @@ const adaptClient = (raw: RawClient) => {
     credential: adaptGroupCredential(raw["server.credential"]),
     project: adaptGroupProject(raw["server.project"]),
     umbrella: adaptGroupUmbrella(raw["server.umbrella"]),
+    supersession: adaptGroupSupersession(raw["server.supersession"]),
     form: adaptGroupForm(raw["server.form"]),
     permission: adaptGroupPermission(raw["server.permission"]),
     file: adaptGroupFile(raw["server.fs"]),

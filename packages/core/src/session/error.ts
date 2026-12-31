@@ -114,8 +114,12 @@ export class SkillNotFoundError extends Schema.TaggedError<SkillNotFoundError>()
 
 export class ClosedError extends Schema.TaggedError<ClosedError>()("Session.ClosedError", {
   sessionID: SessionSchema.ID,
+  // fork(session-supersession): set when a handoff fence closed the session.
+  successor: Schema.optional(SessionSchema.ID),
 }) {
   override get message() {
-    return `Session is closed and read-only: ${this.sessionID}`
+    return this.successor === undefined
+      ? `Session is closed and read-only: ${this.sessionID}`
+      : `Session is closed and read-only: ${this.sessionID} (superseded by ${this.successor})`
   }
 }

@@ -581,6 +581,8 @@ export type PermissionRule = { action: string; resource: string; effect: Permiss
 
 export type PluginInfo = { id?: PluginID; source: PluginSource; features: PluginFeatures; state: PluginState }
 
+export type SessionSupersession = { sessionID: SessionID; successor: SessionID; state: "pending" | "committed" }
+
 export type AutomationTarget =
   | { session: SessionID; subagent?: never; model?: never }
   | { subagent: AgentID; session?: never; model?: string }
@@ -3738,6 +3740,14 @@ export type SessionNotFoundError = {
 export const isSessionNotFoundError = (value: unknown): value is SessionNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "SessionNotFoundError"
 
+export type ConflictError = {
+  readonly _tag: "ConflictError"
+  readonly message: string
+  readonly resource?: string | undefined
+}
+export const isConflictError = (value: unknown): value is ConflictError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ConflictError"
+
 export type MessageNotFoundError = {
   readonly _tag: "MessageNotFoundError"
   readonly sessionID: string
@@ -3746,14 +3756,6 @@ export type MessageNotFoundError = {
 }
 export const isMessageNotFoundError = (value: unknown): value is MessageNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "MessageNotFoundError"
-
-export type ConflictError = {
-  readonly _tag: "ConflictError"
-  readonly message: string
-  readonly resource?: string | undefined
-}
-export const isConflictError = (value: unknown): value is ConflictError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ConflictError"
 
 export type SkillLoadError = { readonly _tag: "SkillLoadError"; readonly skill: string; readonly message: string }
 export const isSkillLoadError = (value: unknown): value is SkillLoadError =>
@@ -5128,6 +5130,22 @@ export type ProjectUpdateOutput = Project
 export type UmbrellaSessionListInput = { readonly directory: string }
 
 export type UmbrellaSessionListOutput = { data: Array<UmbrellaSession> }["data"]
+
+export type SupersessionGetInput = { readonly sessionID: string }
+
+export type SupersessionGetOutput = { data: SessionSupersession | null }["data"]
+
+export type SupersessionRequestInput = {
+  readonly sessionID: string
+  readonly successor: string
+  readonly scope?: ("same-directory" | "cross-directory") | undefined
+}
+
+export type SupersessionRequestOutput = { data: SessionSupersession }["data"]
+
+export type SupersessionCancelInput = { readonly sessionID: string }
+
+export type SupersessionCancelOutput = void
 
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

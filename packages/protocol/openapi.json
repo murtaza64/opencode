@@ -1733,9 +1733,19 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
           }
         },
-        "description": "Delete a session and its child sessions.",
+        "description": "Delete a session and its child sessions. Fails with 409 while a handoff fence names the session as a successor.",
         "summary": "Delete session"
       },
       "patch": {
@@ -9992,6 +10002,246 @@
         },
         "description": "List unarchived sessions across every member directory of the umbrella containing the given directory, newest first. Returns an empty list when the directory belongs to no umbrella.",
         "summary": "List sessions across the umbrella"
+      }
+    },
+    "/api/session/{sessionID}/supersede": {
+      "get": {
+        "tags": ["supersession"],
+        "operationId": "session.supersession.get",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/Session.Supersession"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "The session's handoff fence, or null when it has none.",
+        "summary": "Get handoff fence"
+      },
+      "post": {
+        "tags": ["supersession"],
+        "operationId": "session.supersession.request",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Session.Supersession"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Close the session in favour of a successor. From then on prompts, commands, shell runs, compaction and resume fail with 409, and nothing new starts. The fence is committed at once when the session is idle; otherwise it is pending until the running execution settles. Repeating the call with the same successor returns the same fence; a different successor fails with 409.",
+        "summary": "Fence session for handoff",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "successor": {
+                    "$ref": "#/components/schemas/Session.ID"
+                  },
+                  "scope": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Session.SupersessionScope"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["successor"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "tags": ["supersession"],
+        "operationId": "session.supersession.cancel",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Reopen a session whose fence is still pending. A committed fence is final and fails with 409. Succeeds when there is no fence.",
+        "summary": "Cancel pending handoff fence"
       }
     },
     "/api/form": {
@@ -30936,6 +31186,29 @@
         "required": ["type", "message"],
         "additionalProperties": false
       },
+      "Session.Supersession": {
+        "type": "object",
+        "properties": {
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "successor": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "state": {
+            "type": "string",
+            "enum": ["pending", "committed"],
+            "description": "pending while an execution that was already running settles; committed once the session is closed for good."
+          }
+        },
+        "required": ["sessionID", "successor", "state"],
+        "additionalProperties": false
+      },
+      "Session.SupersessionScope": {
+        "type": "string",
+        "enum": ["same-directory", "cross-directory"],
+        "description": "same-directory requires a successor in the same project and directory. cross-directory is an explicit owner handoff to any unarchived top-level session."
+      },
       "SessionActive": {
         "type": "object",
         "properties": {
@@ -38844,6 +39117,10 @@
     {
       "name": "umbrella",
       "description": "Fork: es-declared logical project grouping."
+    },
+    {
+      "name": "supersession",
+      "description": "Fork: session handoff fence."
     },
     {
       "name": "form",

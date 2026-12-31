@@ -14,6 +14,7 @@ import { SessionEvent } from "./event.js"
 import { SessionInbox } from "./inbox.js"
 import { SubagentReport } from "./execution/subagent-report.js"
 import { SessionProjector } from "./projector.js"
+import { SessionSupersession } from "./supersession.js"
 import { SessionRunCoordinator } from "./run-coordinator.js"
 import { SessionRunner } from "./runner/index.js"
 import { SessionSchema } from "./schema.js"
@@ -264,6 +265,13 @@ export const layer = Layer.effect(
       },
       started: (sessionID, force, live, continued) =>
         Effect.gen(function* () {
+          // fork(session-supersession): a fenced session starts nothing. Its pending work stays in
+          // the inbox for the successor's owner to pick up, and with nothing running the fence is final.
+          if (yield* SessionSupersession.isFenced(db, sessionID)) {
+            yield* SessionDoorbell.silence(db, sessionID)
+            yield* SessionSupersession.commitPending(db, sessionID)
+            return "silenced" as const
+          }
           // Bind before the started publication yields to SQLite so a cancel arriving during
           // that window still matches this generation.
           const before = yield* jobs.currentGeneration(sessionID)
@@ -310,6 +318,8 @@ export const layer = Layer.effect(
         reportLifecycle(
           sessionID,
           Effect.gen(function* () {
+            // fork(session-supersession): a fence requested while this execution ran commits now.
+            yield* SessionSupersession.commitPending(db, sessionID)
             const outcome = terminal(exit, reason)
             if (outcome.type === "interrupted" && outcome.reason === "shutdown") {
               subagentReport.clear(sessionID)

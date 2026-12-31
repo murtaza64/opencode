@@ -32,6 +32,7 @@ import { SessionShell } from "./shell.js"
 import { SessionSkill } from "./skill.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { SessionSupersession } from "./supersession.js"
 import { SessionSynthetic } from "./synthetic.js"
 
 export const requireOpen = (session: SessionSchema.Info) =>
@@ -58,6 +59,14 @@ export const make = Effect.fn("Session.make")(function* () {
   const admission = yield* SessionInbox.Service
   const fs = yield* FSUtil.Service
   const scope = yield* Scope.Scope
+
+  // fork(session-supersession): a fenced session is closed to new input and new execution.
+  const open = (session: SessionSchema.Info): Effect.Effect<SessionSchema.Info, ClosedError> =>
+    Effect.gen(function* () {
+      yield* requireOpen(session)
+      yield* SessionSupersession.assertOpen(database.db, session.id)
+      return session
+    })
 
   const get = Effect.fn("Session.get")(function* (sessionID: SessionSchema.ID) {
     const session = yield* store.get(sessionID)
@@ -175,7 +184,7 @@ export const make = Effect.fn("Session.make")(function* () {
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const session = yield* get(sessionID)
-          yield* requireOpen(session)
+          yield* open(session)
           const messageID = input.id ?? SessionMessage.ID.create()
           const admitted = yield* Effect.gen(function* () {
             const existing = yield* admission.reconcile({
@@ -217,7 +226,7 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { id?: SessionMessage.ID; command: string },
   ) {
     const session = yield* get(sessionID)
-    yield* requireOpen(session)
+    yield* open(session)
     // The server owns completion recording even if the submitting client disconnects.
     const running = yield* Effect.gen(function* () {
       const started = yield* SessionShell.start({ session, command: input.command }).pipe(
@@ -265,7 +274,7 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { messageID?: SessionMessage.ID; skill: Skill.ID; resume?: boolean },
   ) {
     const session = yield* get(sessionID)
-    yield* requireOpen(session)
+    yield* open(session)
     const skill = yield* SessionSkill.get({ session, skill: input.skill }).pipe(
       Effect.provideService(Instance.Service, instances),
     )
@@ -289,7 +298,7 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { id?: SessionMessage.ID; delivery?: SessionInbox.Delivery },
   ) {
     const session = yield* get(sessionID)
-    yield* requireOpen(session)
+    yield* open(session)
     if (session.revert) yield* SessionRevert.commit(bus, session)
     const inputID = input.id ?? SessionMessage.ID.create()
     const admitted = yield* admission
@@ -310,7 +319,7 @@ export const make = Effect.fn("Session.make")(function* () {
   })
   const resume = Effect.fn("Session.resume")(function* (sessionID: SessionSchema.ID) {
     const session = yield* get(sessionID)
-    yield* requireOpen(session)
+    yield* open(session)
     yield* execution.resume(sessionID)
   })
   const admitSynthetic = SessionSynthetic.make(store, admission, execution.poke)
