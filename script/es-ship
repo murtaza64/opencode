@@ -276,16 +276,51 @@ os.replace(path + ".tmp", path)
 PY
 }
 
-restart_clients() { # the daemon (its agents' shells inherit the address), the dashboard, the app
-  step "restart daemon, dashboard and Editspace on the new address"
+restart_dashboard() { # $1 = url. On ygnium the dashboard is started by hand, not by launchd: restart that one in place.
+  if [[ -e "$DASH_PLIST" ]]; then reload_job "$DASH_LABEL" "$DASH_PLIST"; return 0; fi
+  local pid; pid=$(lsof -nP -iTCP:7777 -sTCP:LISTEN -t 2>/dev/null | head -1)
+  [[ -n "$pid" ]] || { echo "  no dashboard on :7777; start it with OPENCODE_URL=$1" >&2; return 0; }
+  ps -o command= -p "$pid" | grep -q 'es-dashboard' || { echo "  :7777 is not es-dashboard; left alone" >&2; return 0; }
+  python3 - "$pid" "$1" "$HOME" <<'PY'
+import os, re, signal, subprocess, sys, time, urllib.request
+pid, url, home = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+argv = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout.split()
+envline = subprocess.run(["ps", "eww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout.split()
+script = next(i for i, a in enumerate(argv) if a.endswith("/es-dashboard"))
+args = argv[script:]  # the script and its arguments (none hold spaces)
+keep = {k: v for k, v in (t.split("=", 1) for t in envline[len(argv):] if re.match(r"^ES_[A-Z0-9_]+=", t))}
+env = {k: v for k, v in os.environ.items() if k not in ("EDITSPACE_AGENT_ID", "OPENCODE_URL")}
+env.update(keep, OPENCODE_URL=url, PATH=f"{home}/.local/bin:{home}/dotfiles/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+parent = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True).stdout.strip() or 0)
+pcmd = subprocess.run(["ps", "-o", "command=", "-p", str(parent)], capture_output=True, text=True).stdout if parent > 1 else ""
+for p in ([parent] if "uv run" in pcmd and "es-dashboard" in pcmd else []) + [pid]:
+    try: os.kill(p, signal.SIGTERM)
+    except ProcessLookupError: pass
+for _ in range(60):
+    if subprocess.run(["lsof", "-nP", "-iTCP:7777", "-sTCP:LISTEN", "-t"], capture_output=True).stdout.strip() == b"": break
+    time.sleep(0.5)
+else:
+    sys.exit("the old dashboard did not stop")
+log = open(f"{home}/.local/share/opencode/es-dashboard.log", "ab")
+subprocess.Popen(["uv", "run", "--script", *args], env=env, cwd=home, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+for _ in range(120):
+    try:
+        urllib.request.urlopen("http://127.0.0.1:7777/", timeout=2); print(f"  dashboard back on :7777 -> {url}"); sys.exit(0)
+    except OSError: time.sleep(0.5)
+sys.exit("the dashboard did not come back; see ~/.local/share/opencode/es-dashboard.log")
+PY
+}
+
+restart_clients() { # $1 = url. The daemon (its agents' shells inherit the address), the dashboard, the app
+  step "restart daemon, dashboard and Editspace on $1"
   stop_daemon; start_daemon
   for _ in $(seq 360); do [[ -n "$(daemon_version)" ]] && break; sleep 0.5; done
   [[ -n "$(daemon_version)" ]] || die "the daemon did not come back; see ~/.local/share/opencode/server.log"
-  [[ -e "$DASH_PLIST" ]] && reload_job "$DASH_LABEL" "$DASH_PLIST"
+  restart_dashboard "$1"
   if pgrep -f "$APP/Contents/MacOS/" >/dev/null; then
     osascript -e 'tell application "Editspace" to quit' >/dev/null 2>&1 || true
     for _ in $(seq 40); do pgrep -f "$APP/Contents/MacOS/" >/dev/null || break; sleep 0.5; done
-    open "$APP"
+    if pgrep -f "$APP/Contents/MacOS/" >/dev/null; then echo "  Editspace did not quit; quit and reopen it to use $1" >&2; else open "$APP"; fi
   fi
   return 0
 }
@@ -314,9 +349,10 @@ cmd_codex() {
       step "start it at $CODEX_URL"
       write_codex_plist "$codex"
       swap_codex "$built"
+      idle_or_die  # again, before anything is pointed at it: the build ran in between
       point_url "$PLIST" "$CODEX_URL"; point_url "$DASH_PLIST" "$CODEX_URL"; point_app "$CODEX_URL"
       echo "$CODEX_URL" > "$STATE/codex/url"
-      restart_clients
+      restart_clients "$CODEX_URL"
       step "done: pick a Codex model in a new session"
       ;;
     off)
@@ -324,7 +360,7 @@ cmd_codex() {
       restart_guard
       restore_url "$PLIST"; restore_url "$DASH_PLIST"; point_app ""
       rm -f "$STATE/codex/url"
-      restart_clients
+      restart_clients "$URL"
       launchctl bootout "$DOMAIN/$CODEX_LABEL" 2>/dev/null || true
       rm -f "$CODEX_PLIST"
       "$STATE/codex/current" stop || true
