@@ -12,8 +12,8 @@ android {
         applicationId = "ai.opencode.desk"
         minSdk = 28
         targetSdk = 35
-        versionCode = 26
-        versionName = "0.1.22"
+        versionCode = 27
+        versionName = "0.1.23"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

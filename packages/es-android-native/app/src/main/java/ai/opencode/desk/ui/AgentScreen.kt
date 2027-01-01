@@ -133,6 +133,9 @@ fun AgentScreen(store: DeskStore, nav: Nav, key: String) {
         TopBar(agent.title, onBack = { nav.pop() }, trailing = { PinButton(store.pinned(pin, agent.origin)) { store.togglePin(pin, agent.origin) } }, glyph = glyph, onLongPress = { diagnostics = true }) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatusDot(agent.status, 7, animate = true)
+                // The program running this session, from the session list or, failing that, its messages.
+                val harness = store.harnessOf(agent) ?: detail?.messages?.firstNotNullOfOrNull { ai.opencode.desk.Harness.of(null, it.info.agent) }
+                if (harness != null) Box(Modifier.testTag("harness")) { Chip(harness, Ink.Muted) }
                 Label(listOfNotNull(Hosts.resolve(store.hostFor(agent.origin))?.takeIf { glyph != null }?.let { "on ${it.label}" }, agent.editspace, agent.lane.takeIf { it.isNotBlank() }, agent.status, agent.session?.cost?.takeIf { it > 0 }?.let { "$%.2f".format(it) }).joinToString(" · "))
             }
         }
@@ -321,6 +324,7 @@ fun Message(message: MessageWithParts, now: Long, author: Author? = null, first:
                 if (images.isNotEmpty()) InlinePreviews(images, store!!, Modifier.padding(top = if (text.isNotBlank()) 6.dp else 0.dp))
             }
         } else {
+            Reasoning(message)
             if (text.isNotBlank()) {
                 var expanded by rememberSaveable(message.info.id) { mutableStateOf(false) }
                 Box(Modifier.clickable { expanded = !expanded }) { Text(markdownish(text), style = MaterialTheme.typography.bodyLarge, maxLines = if (expanded) Int.MAX_VALUE else 10, overflow = TextOverflow.Ellipsis) }
@@ -329,6 +333,21 @@ fun Message(message: MessageWithParts, now: Long, author: Author? = null, first:
         }
         ToolRows.groups(message.parts).forEach { group -> ToolGroupView(group, message.info.id) }
         TimeLabel(message.info.time.created, message.info.time.completed, now)
+    }
+}
+
+// Reasoning steps, folded to one line by default; a tap shows them in full.
+@Composable
+fun Reasoning(message: MessageWithParts) {
+    // Codex and most models send the steps without their text; the row still says they happened.
+    val steps = message.parts.filter { it.type == "reasoning" }
+    if (steps.isEmpty()) return
+    var open by rememberSaveable("reasoning-${message.info.id}") { mutableStateOf(false) }
+    val text = steps.mapNotNull { it.text?.trim()?.ifBlank { null } }.joinToString("\n\n").ifBlank { "The model didn't share its reasoning text." }
+    Column(Modifier.padding(bottom = 4.dp)) {
+        Label(if (open) "Reasoning ▾" else "Reasoning · ${steps.size} ▸", color = Ink.Muted,
+            modifier = Modifier.clickable { open = !open }.padding(vertical = 4.dp).testTag("reasoning-${message.info.id}"))
+        if (open) Text(markdownish(text), style = MaterialTheme.typography.bodyMedium, color = Ink.Muted, modifier = Modifier.padding(start = 8.dp, bottom = 4.dp))
     }
 }
 

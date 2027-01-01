@@ -471,6 +471,21 @@ class DeskStore(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // Session id -> "Codex" / "Claude Code". The dashboard doesn't say which program runs a
+    // session, so each directory's OpenCode session list is read once (the label never changes).
+    val harness = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    private val harnessLooked = HashMap<String, Long>()
+    private fun learnHarness(rows: List<Agent>) {
+        val now = System.currentTimeMillis()
+        val wanted = rows.filter { a -> a.session != null && (a.sessions + listOfNotNull(a.session)).any { it.id !in harness } }
+            .groupBy { it.origin to it.directory }.keys.filter { (o, d) -> d.isNotBlank() && now - (harnessLooked["$o|$d"] ?: 0L) > 300_000 }
+        wanted.forEach { (o, d) ->
+            harnessLooked["$o|$d"] = now
+            viewModelScope.launch { runCatching { apiFor(o).sessions(d, 200) }.getOrNull()?.forEach { s -> Harness.of(s.version, s.agent)?.let { harness[s.id] = it } } }
+        }
+    }
+    fun harnessOf(agent: Agent): String? = agent.session?.id?.let { harness[it] }
+
     suspend fun refresh() {
         val others = viewModelScope.launch { secondaries.forEach { o -> launch { refreshSecondary(o) } } }
         val primaryKey = DeskPointers.normalize(gateway.origin)
@@ -505,6 +520,7 @@ class DeskStore(app: Application) : AndroidViewModel(app) {
                 val requests = runCatching { api.notifications().notifications }.onFailure { notificationsError = it.message }.getOrDefault(emptyList())
                 reconcileNotifications(attention.records + snoozedList.await().records + historyList.await().records, requests)
                 agents = deriveAgents()
+                learnHarness(agents)
                 syncPins(gateway.origin)
             }
             updatedAt = System.currentTimeMillis()

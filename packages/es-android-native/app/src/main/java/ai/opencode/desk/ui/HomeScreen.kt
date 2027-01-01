@@ -179,16 +179,16 @@ private fun DeskTab(store: DeskStore, nav: Nav, onOpen: (AttentionRecord) -> Uni
         val conversations = store.conversations
         if (conversations.agents.isNotEmpty()) {
             item { SectionHeader("Your conversations", if (conversations.fallback) "pinned + opened here" else "by your last message") }
-            items(conversations.agents, key = { "conv-" + it.key }) { AgentRow(it, store.now, onClick = { nav.push(Route.Agent(it.key)) }, host = store.hostFor(it.origin)) }
+            items(conversations.agents, key = { "conv-" + it.key }) { AgentRow(it, store.now, onClick = { nav.push(Route.Agent(it.key)) }, host = store.hostFor(it.origin), harness = store.harnessOf(it)) }
         }
         val idle = agents.filter { !it.busy && it.key !in conversations.agents.map { c -> c.key } }.take(if (working.isEmpty()) 6 else 3)
         if (working.isNotEmpty()) {
             item { SectionHeader("Working now", "${working.size}") }
-            items(working, key = { it.key }) { AgentRow(it, store.now, onClick = { nav.push(Route.Agent(it.key)) }, host = store.hostFor(it.origin)) }
+            items(working, key = { it.key }) { AgentRow(it, store.now, onClick = { nav.push(Route.Agent(it.key)) }, host = store.hostFor(it.origin), harness = store.harnessOf(it)) }
         }
         if (idle.isNotEmpty() && conversations.agents.isEmpty()) {
             item { SectionHeader("Agents") }
-            items(idle, key = { it.key }) { AgentRow(it, store.now, onClick = { nav.push(Route.Agent(it.key)) }, host = store.hostFor(it.origin)) }
+            items(idle, key = { it.key }) { AgentRow(it, store.now, onClick = { nav.push(Route.Agent(it.key)) }, host = store.hostFor(it.origin), harness = store.harnessOf(it)) }
         }
         val boards = store.fleetSurfaces.filter { store.filter.isEmpty() || it.editspace in store.filter }
         if (boards.isNotEmpty()) {
@@ -376,7 +376,7 @@ private fun AgentsTab(store: DeskStore, nav: Nav) {
             item(key = "h-$es") { SectionHeader(es, "${agents.count { it.busy }} live") }
             items(agents, key = { it.key }) { agent ->
                 val pin = agent.pin
-                AgentRow(agent, store.now, onClick = { nav.push(Route.Agent(agent.key)) }, trailing = { PinButton(store.pinned(pin, agent.origin)) { store.togglePin(pin, agent.origin) } }, host = store.hostFor(agent.origin),
+                AgentRow(agent, store.now, onClick = { nav.push(Route.Agent(agent.key)) }, trailing = { PinButton(store.pinned(pin, agent.origin)) { store.togglePin(pin, agent.origin) } }, host = store.hostFor(agent.origin), harness = store.harnessOf(agent),
                     onOpenHistory = { id -> nav.push(Route.Agent("${agent.editspace}#$id")) })
             }
         }

@@ -226,6 +226,8 @@ data class SessionInfo(
     val model: ModelRef? = null,
     val time: SessionTime = SessionTime(),
     val metadata: JsonObject? = null,
+    // A release number for OpenCode sessions; "codex" from es-codex (see Harness).
+    val version: String? = null,
 )
 
 @Serializable
@@ -303,7 +305,8 @@ data class Todo(val content: String = "", val status: String = "pending", val pr
 data class AgentInfo(val name: String, val description: String? = null, val mode: String? = null, val hidden: Boolean? = null)
 
 @Serializable
-data class PermissionRequest(val id: String, val sessionID: String = "", val action: String = "", val resources: List<String> = emptyList())
+// The daemon's and es-codex's shape: what is asked (`permission`), for which patterns.
+data class PermissionRequest(val id: String, val sessionID: String = "", val permission: String = "", val patterns: List<String> = emptyList(), val always: List<String> = emptyList(), val metadata: JsonObject? = null)
 
 @Serializable
 data class QuestionItem(val question: String = "", val header: String? = null, val options: List<QuestionOption> = emptyList(), val multiple: Boolean? = null)

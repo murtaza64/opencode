@@ -97,14 +97,14 @@ fun AttentionRow(record: AttentionRecord, now: Long, onClick: () -> Unit, host: 
 }
 
 @Composable
-fun AgentRow(agent: Agent, now: Long, onClick: () -> Unit, trailing: (@Composable () -> Unit)? = null, host: HostInfo? = null, onOpenHistory: ((String) -> Unit)? = null) {
+fun AgentRow(agent: Agent, now: Long, onClick: () -> Unit, trailing: (@Composable () -> Unit)? = null, host: HostInfo? = null, onOpenHistory: ((String) -> Unit)? = null, harness: String? = null) {
     val glyph = Hosts.forLane(agent.owner, host)
     val suffix = if (glyph == Hosts.Glyph.Wingman) "on Wingman" else Hosts.accessibleSuffix(host)
     val hostLabel = if (glyph == Hosts.Glyph.Wingman) "Wingman" else Hosts.resolve(host)?.takeIf { glyph != null }?.label
     var lineage by remember(agent.key) { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 20.dp, end = if (trailing != null) 4.dp else 20.dp, top = 12.dp, bottom = 12.dp)
-            .semantics(mergeDescendants = true) { contentDescription = listOfNotNull(agent.title, agent.laneLabel, agent.editspace, suffix, agent.status).joinToString(", ") },
+            .semantics(mergeDescendants = true) { contentDescription = listOfNotNull(agent.title, harness, agent.laneLabel, agent.editspace, suffix, agent.status).joinToString(", ") },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StatusDot(agent.status, 7)
@@ -112,7 +112,8 @@ fun AgentRow(agent: Agent, now: Long, onClick: () -> Unit, trailing: (@Composabl
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (glyph != null) { HostGlyph(glyph); Spacer(Modifier.width(6.dp)) }
-                Text(agent.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(agent.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (harness != null) { Spacer(Modifier.width(8.dp)); Box(Modifier.testTag("harness-${agent.key}")) { Chip(harness, Ink.Muted) } }
             }
             // Secondary line: lane · project · host, so a row is findable by any of them.
             Label(listOfNotNull(agent.lane.takeIf { it.isNotBlank() }, agent.editspace, hostLabel).joinToString(" · "))
