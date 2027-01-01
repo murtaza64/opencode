@@ -160,6 +160,13 @@ describe("pairing window", () => {
     expect(listenAddresses(undefined, lans)).toEqual(["10.0.0.9", "192.168.1.40"])
     expect(listenAddresses("00:1d:aa:e2:ff:88", lans)).toEqual(["192.168.1.40"])
   })
+  test("also listens on a LAN interface's IPv6 link-local (ygnium.local resolves to it too)", () => {
+    const lans = [
+      { iface: "en0", interfaceAddress: "192.168.1.40", routerMacs: [], linkLocal: "fe80::a8:43e3:26d5:3762%en0" },
+      { iface: "en8", interfaceAddress: "81.2.69.160", routerMacs: [], linkLocal: "fe80::1%en8" },
+    ]
+    expect(listenAddresses(undefined, lans)).toEqual(["192.168.1.40", "fe80::a8:43e3:26d5:3762%en0"])
+  })
 })
 
 describe("device pairing through the front", async () => {

@@ -178,22 +178,23 @@ public final class Gateway: NSObject, URLSessionTaskDelegate, @unchecked Sendabl
 
     /// A short look at the LAN front before trusting it with a request: TLS (pin) and an HTTP answer.
     /// No cookie or token rides the probe.
-    private func probeLAN(_ route: HostRoute) async -> Bool {
-        if lock.withLock({ lanGoodUntil > Date() }) { return true }
-        guard let lanSession, var r = try? URLRequest(url: url("/__es/health", route: route)) else { return false }
+    /// Returns nil when the front answered, or why it didn't (kept for the error the person sees).
+    private func probeLAN(_ route: HostRoute) async -> String? {
+        if lock.withLock({ lanGoodUntil > Date() }) { return nil }
+        guard let lanSession, var r = try? URLRequest(url: url("/__es/health", route: route)) else { return "no LAN session" }
         r.timeoutInterval = lanTimeout
         r.httpShouldHandleCookies = false
         do {
             let (_, http) = try await perform(r, on: lanSession, pin: pinDelegate)
-            guard http.statusCode == 200 else { lanDown("health \(http.statusCode)"); return false }
+            guard http.statusCode == 200 else { lanDown("health \(http.statusCode)"); return "it answered \(http.statusCode)" }
             lock.withLock { lanGoodUntil = Date().addingTimeInterval(30) }
-            return true
+            return nil
         } catch let e as Transport {
-            if Task.isCancelled || (e.code == NSURLErrorCancelled && !e.pinRefused) { return false }
+            if Task.isCancelled || (e.code == NSURLErrorCancelled && !e.pinRefused) { return "cancelled" }
             lanDown(e.pinRefused ? "untrusted key" : e.message)
             if e.pinRefused { lock.withLock { lanDownUntil = Date().addingTimeInterval(300) } }
-            return false
-        } catch { lanDown("\(error)"); return false }
+            return e.pinRefused ? "untrusted key" : e.message
+        } catch { lanDown("\(error)"); return "\(error)" }
     }
 
     struct Transport: Error {
@@ -228,11 +229,16 @@ public final class Gateway: NSObject, URLSessionTaskDelegate, @unchecked Sendabl
         return m == "GET" || m == "HEAD" || p == "/__es/pair" || p == "/__es/voice/transcribe"
     }
 
+    static let noRoute = "No route to the host"
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        var last: GatewayError = .network("No route to the host")
+        var last: GatewayError = .network(Gateway.noRoute)
         var refusedKey = false
         for route in order() {
-            if route.kind == .lan { guard await probeLAN(route) else { if lock.withLock({ lanDownUntil > Date().addingTimeInterval(60) }) { refusedKey = true }; continue } }
+            if route.kind == .lan, let why = await probeLAN(route) {
+                if lock.withLock({ lanDownUntil > Date().addingTimeInterval(60) }) { refusedKey = true }
+                else if why != "cancelled" { last = .network("\(URL(string: route.origin)?.host ?? route.origin): \(why)") }
+                continue
+            }
             let r = target(request, route)
             let s = route.kind == .lan ? (lanSession ?? session) : session
             do {
@@ -261,7 +267,7 @@ public final class Gateway: NSObject, URLSessionTaskDelegate, @unchecked Sendabl
                 last = .network(e.message)
             }
         }
-        throw refusedKey && last == .network("No route to the host") ? GatewayError.untrustedKey : last
+        throw refusedKey && last == .network(Gateway.noRoute) ? GatewayError.untrustedKey : last
     }
 
     public func call(_ method: String, _ path: String, query: [String: String?] = [:], json body: Any? = nil) async throws -> (Data, HTTPURLResponse) {
@@ -292,7 +298,7 @@ public final class Gateway: NSObject, URLSessionTaskDelegate, @unchecked Sendabl
     /// One server-sent-events connection on the first route that answers; returns when it ends (the caller reconnects).
     public func stream(_ path: String, onEvent: @Sendable (String) -> Void) async throws {
         var route = order().first { $0.kind != .lan } ?? routes[0]
-        if let lan = order().first(where: { $0.kind == .lan }), await probeLAN(lan) { route = lan }
+        if let lan = order().first(where: { $0.kind == .lan }), await probeLAN(lan) == nil { route = lan }
         var r = target(try makeRequest("GET", path), route)
         r.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         r.timeoutInterval = 3600

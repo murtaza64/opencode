@@ -96,19 +96,32 @@ public enum LocalPairing {
     }
 
     /// Pairs; on success the gateway cookie is in `credentials` under the LAN origin (the host's key).
+    /// How long pairing keeps trying to reach the front before it gives up.
+    nonisolated(unsafe) public static var retryFor: TimeInterval = 20
     public static func pair(lan: String, pin knownPin: String?, code: String, expectHost: String?, device: String, name: String, credentials: Credentials) async throws -> LocalPairingResult {
         let origin = Origin.normalize(lan)
         let pin: String
         if let knownPin { pin = knownPin } else { pin = try await learnPin(origin) }
         let route = HostRoute(kind: .lan, origin: origin, pin: pin)
-        let gateway = Gateway(origin: origin, credentials: credentials, routes: [route])
-        gateway.lanEligible = { true }
-        gateway.lanTimeout = 4
         let body = try JSONSerialization.data(withJSONObject: ["device": device, "name": name, "proof": proof(code: code, pin: pin, device: device)])
-        let data: Data, http: HTTPURLResponse
-        do { (data, http) = try await gateway.send(try gateway.makeRequest("POST", "/__es/device-pair", body: body)) }
-        catch GatewayError.untrustedKey { throw LocalPairingError.failed("That address answered with a different key than the QR code's. Nothing was sent.") }
-        catch { throw LocalPairingError.unreachable((error as? GatewayError)?.errorDescription ?? error.localizedDescription) }
+        var data = Data(), http: HTTPURLResponse?
+        // A first launch from the Camera races iOS's Local Network question: connections fail until it's
+        // answered. Only the health probe is retried (it carries no proof), so no try of the code is spent.
+        let deadline = Date().addingTimeInterval(retryFor)
+        while http == nil {
+            let gateway = Gateway(origin: origin, credentials: credentials, routes: [route])
+            gateway.lanEligible = { true }
+            gateway.lanTimeout = 4
+            gateway.onAttempt = { kind, outcome in print("[sheep-pair] \(origin) \(kind.rawValue) \(outcome)") }
+            do { (data, http) = try await gateway.send(try gateway.makeRequest("POST", "/__es/device-pair", body: body)) }
+            catch GatewayError.untrustedKey { throw LocalPairingError.failed("That address answered with a different key than the QR code's. Nothing was sent.") }
+            catch GatewayError.network(let why) where Date() < deadline && !Task.isCancelled {
+                print("[sheep-pair] retrying: \(why)")
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+            catch { throw LocalPairingError.unreachable((error as? GatewayError)?.errorDescription ?? error.localizedDescription) }
+        }
+        guard let http else { throw LocalPairingError.failed("No answer.") }
         let j = (try? JSON.parse(data)) ?? .null
         let message = j["error"].string ?? "The Mac answered \(http.statusCode)."
         switch http.statusCode {

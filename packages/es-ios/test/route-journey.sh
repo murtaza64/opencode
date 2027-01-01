@@ -9,7 +9,7 @@ ES_IOS_RUN=$run node "$here/test/porter-serve.mjs" > "$run/serve.log" 2>&1 & ser
 trap 'kill $serve 2>/dev/null || true' EXIT
 for i in $(seq 120); do [ -f "$run/porter.json" ] && break; sleep 0.5; done
 [ -f "$run/porter.json" ] || { cat "$run/serve.log"; exit 1; }
-(cd "$here/SheepKit" && ES_PORTER_RUN=$run swift test --filter 'RouteTests|PairingLinkTests')
+(cd "$here/SheepKit" && ES_PORTER_RUN=$run swift test --filter 'RouteTests|PairingLinkTests|LocalPairingTests')
 cd "$here" && /opt/homebrew/bin/xcodegen generate -q
 TEST_RUNNER_ES_IOS_RUN="$run" xcodebuild test -project ElectricSheep.xcodeproj -scheme ElectricSheep -destination "platform=iOS Simulator,name=${SIM:-iPhone 18 Pro}" \
   -only-testing:ElectricSheepUITests/RouteJourneyTests -only-testing:ElectricSheepUITests/PairingJourneyTests -derivedDataPath build/dd -resultBundlePath "$run/route-$(date +%s).xcresult" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-

@@ -121,9 +121,10 @@ const run = (cmd: string, args: string[]) => {
  * route: a VPN can own that while the home network is still on Wi-Fi. A router's MAC comes from the
  * ARP table when macOS shows it, else from its EUI-64 IPv6 link-local in the default-router list.
  */
-export function lanInterfaces(): { iface: string; interfaceAddress: string; routerMacs: string[] }[] {
+export type LanInterface = { iface: string; interfaceAddress: string; routerMacs: string[]; linkLocal?: string }
+export function lanInterfaces(): LanInterface[] {
   const ndp = parseNdpRouters(run("/usr/sbin/ndp", ["-rn"]))
-  const out: { iface: string; interfaceAddress: string; routerMacs: string[] }[] = []
+  const out: LanInterface[] = []
   for (const [iface, addrs] of Object.entries(networkInterfaces())) {
     if (/^(lo|utun|bridge|awdl|llw|anpi|gif|stf|ap)/.test(iface)) continue
     const v4 = addrs?.find((a) => a.family === "IPv4" && !a.internal && allowedListen(a.address))
@@ -135,7 +136,9 @@ export function lanInterfaces(): { iface: string; interfaceAddress: string; rout
       if (arp) macs.add(normalizeMac(arp))
     }
     for (const ll of ndp[iface] ?? []) { const mac = macFromEui64(ll); if (mac) macs.add(normalizeMac(mac)) }
-    out.push({ iface, interfaceAddress: v4.address, routerMacs: [...macs] })
+    // ygnium.local also resolves to this interface's IPv6 link-local, which iOS tries first.
+    const ll = addrs?.find((a) => a.family === "IPv6" && !a.internal && /^fe80:/i.test(a.address))
+    out.push({ iface, interfaceAddress: v4.address, routerMacs: [...macs], linkLocal: ll ? `${ll.address.split("%")[0]}%${iface}` : undefined })
   }
   return out
 }
@@ -334,7 +337,9 @@ export function advertise(input: { name: string; port: number; txt: Record<strin
 /** Private LAN addresses to listen on: every LAN interface, or only the home router's network. */
 export function listenAddresses(homeRouter: string | undefined, lans = lanInterfaces()) {
   if (homeRouter) { const one = homeAddress(homeRouter, lans); return one ? [one] : [] }
-  return [...new Set(lans.map((l) => l.interfaceAddress).filter(allowedListen))].sort()
+  const v4 = lans.map((l) => l.interfaceAddress).filter(allowedListen)
+  const v6 = lans.filter((l) => allowedListen(l.interfaceAddress) && l.linkLocal).map((l) => l.linkLocal as string)
+  return [...new Set([...v4.sort(), ...v6.sort()])]
 }
 
 function arg(name: string) {
@@ -371,7 +376,7 @@ async function main() {
   let advertTimer: ReturnType<typeof setTimeout> | undefined
   const stopAdvert = () => { advert?.kill(); advert = null; if (advertTimer) clearTimeout(advertTimer) }
   const bound = new Map<string, ReturnType<typeof createLanFront>>()
-  const ownOrigins = () => [lanOrigin, ...[...bound.keys()].map((a) => `https://${a}:${port}`)]
+  const ownOrigins = () => [lanOrigin, ...[...bound.keys()].filter((a) => !a.includes(":")).map((a) => `https://${a}:${port}`)]
   const handle = pairingRoutes({ window, pin: keys.pin, lanOrigin: () => lanOrigin, upstream, gatewayCode: () => readFileSync(codeFile, "utf8"),
     onPaired: (device, who) => { stopAdvert(); console.log(JSON.stringify({ paired: device, name: who, at: new Date().toISOString() })) } })
   const report = () => console.log(JSON.stringify({ pin: keys.pin, port, listening: [...bound.keys()], origins: ownOrigins() }))
