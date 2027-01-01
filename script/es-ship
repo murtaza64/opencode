@@ -4,7 +4,7 @@
 #   script/es-ship [REV]          scan, quick checks, build, install, restart, push dev
 #   script/es-ship rollback       put the previous daemon and Editspace.app back (no push)
 #   script/es-ship status         what is installed and what the previous builds are
-#   script/es-ship codex on       put Codex sessions in front of the daemon and point Editspace, the dashboard and agents there
+#   script/es-ship codex on       put Codex sessions in front of the daemon and point Editspace, the dashboard, agents and the phone gateway there
 #   script/es-ship codex off      point them back at the daemon and stop it
 #   script/es-ship slow           the slow checks, by hand: full typecheck and every test suite
 #
@@ -39,6 +39,9 @@ CODEX_PLIST=$HOME/Library/LaunchAgents/$CODEX_LABEL.plist
 CODEX_URL=http://127.0.0.1:4098
 DASH_LABEL=com.murtaza.es-dashboard
 DASH_PLIST=$HOME/Library/LaunchAgents/$DASH_LABEL.plist
+# Electric Sheep phone gateway (packages/es-android/src/gateway.ts): reads OPENCODE_URL, so it follows codex on/off too.
+SHEEP_LABEL=ai.opencode.sheep.gateway
+SHEEP_PLIST=$HOME/Library/LaunchAgents/$SHEEP_LABEL.plist
 ORIGINS=${ES_SHIP_ORIGINS:-$HOME/Library/Application Support/Editspace/service-origins.json}
 export PATH="$(dirname "$BUN"):/opt/homebrew/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" HUSKY=0
 unset OPENCODE_DB OPENCODE_URL
@@ -317,6 +320,8 @@ restart_clients() { # $1 = url. The daemon (its agents' shells inherit the addre
   for _ in $(seq 360); do [[ -n "$(daemon_version)" ]] && break; sleep 0.5; done
   [[ -n "$(daemon_version)" ]] || die "the daemon did not come back; see ~/.local/share/opencode/server.log"
   restart_dashboard "$1"
+  # The phone gateway holds no turns; a restart only drops the phones' event streams, which reconnect.
+  if [[ -e "$SHEEP_PLIST" ]] && launchctl print "$DOMAIN/$SHEEP_LABEL" >/dev/null 2>&1; then reload_job "$SHEEP_LABEL" "$SHEEP_PLIST"; fi
   if pgrep -f "$APP/Contents/MacOS/" >/dev/null; then
     osascript -e 'tell application "Editspace" to quit' >/dev/null 2>&1 || true
     for _ in $(seq 40); do pgrep -f "$APP/Contents/MacOS/" >/dev/null || break; sleep 0.5; done
@@ -350,7 +355,7 @@ cmd_codex() {
       write_codex_plist "$codex"
       swap_codex "$built"
       idle_or_die  # again, before anything is pointed at it: the build ran in between
-      point_url "$PLIST" "$CODEX_URL"; point_url "$DASH_PLIST" "$CODEX_URL"; point_app "$CODEX_URL"
+      point_url "$PLIST" "$CODEX_URL"; point_url "$DASH_PLIST" "$CODEX_URL"; point_url "$SHEEP_PLIST" "$CODEX_URL"; point_app "$CODEX_URL"
       echo "$CODEX_URL" > "$STATE/codex/url"
       restart_clients "$CODEX_URL"
       step "done: pick a Codex model in a new session"
@@ -358,7 +363,7 @@ cmd_codex() {
     off)
       idle_or_die
       restart_guard
-      restore_url "$PLIST"; restore_url "$DASH_PLIST"; point_app ""
+      restore_url "$PLIST"; restore_url "$DASH_PLIST"; restore_url "$SHEEP_PLIST"; point_app ""
       rm -f "$STATE/codex/url"
       restart_clients "$URL"
       launchctl bootout "$DOMAIN/$CODEX_LABEL" 2>/dev/null || true
