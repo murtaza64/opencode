@@ -17,6 +17,7 @@ import { blurPlan, createAppearance } from "./appearance"
 import { blurOffMain } from "./blur-worker"
 import { createBridge, encryptedCookie, keychainAccess } from "./bridge"
 import { createSshPeer } from "./ssh-peer"
+import { createSshTunnel, freePort } from "./ssh-tunnel"
 import { createReleaseNotes } from "./release-notes"
 import { keepSessionCookies } from "./page-cookies"
 import { localStateDir, pairingSources, type PairingSource } from "./pair-phone"
@@ -175,7 +176,7 @@ const start = async () => {
   // Each remote execution host gets its own keyed loopback listener on a stable saved port, so its
   // origin (and with it storage, drafts and receipts) stays separate from local work across launches.
   const started = await Promise.all(
-    configured.filter((host) => host.mode === "proxy" || host.mode === "bridged").map(async (host) => {
+    configured.filter((host) => host.mode === "proxy" || host.mode === "bridged" || host.mode === "ssh-host").map(async (host) => {
       const file = path.join(app.getPath("userData"), `loopback-port-${host.id}`)
       // A bridged host's credentials stay in this process: its Access token from the Keychain item the
       // config names, and its gateway pairing cookie encrypted with the OS key store.
@@ -193,6 +194,13 @@ const start = async () => {
           })
         : undefined
       await bridge?.ready
+      // An SSH host is its own instance: this machine's app against its Core and dashboard over one pinned SSH tunnel,
+      // on loopback ports chosen now and kept for this launch. The tunnel connects (and reconnects) in the background;
+      // until it is up the tab shows the host as offline, and local startup never waits for it.
+      const tunnel = host.mode === "ssh-host" && host.ssh
+        ? createSshTunnel({ host: { id: host.id, ...host.ssh }, local: { core: await freePort(), dashboard: await freePort() } })
+        : undefined
+      void tunnel?.start()
       // Personal hosts read over pinned SSH join the Personal aggregator (the first bridged Personal host) as its
       // /hosts/<id>/ peers; default off: none unless configured with mode "ssh".
       const sshPeers = bridge && host.profile === "personal" && host.id === personalAggregator
@@ -208,7 +216,7 @@ const start = async () => {
         port: Number.isInteger(value) && value >= 1024 && value <= 65535 && ![4096, 7777, port].includes(value) ? value : 0,
         root: path.join(app.getAppPath(), "dist/renderer"),
         renderer: app.isPackaged ? undefined : process.env.ES_DESKTOP_RENDERER,
-        remote: { id: host.id, origin: host.origin, ...(bridge ? { bridge } : {}) },
+        remote: { id: host.id, origin: host.origin, ...(bridge ? { bridge } : {}), ...(tunnel ? { tunnel: tunnel.targets()! } : {}) },
         find: surfaceFinder(() => viewOf.contents?.(host.id), () => origin.value ?? ""),
         ...(sshPeers.length ? { sshPeers } : {}),
         // Dictation uses this laptop's microphone and Whisper, whichever host a tab shows.
@@ -227,7 +235,7 @@ const start = async () => {
       })
       origin.value = listener.origin
       await writeFile(file, new URL(listener.origin).port, { mode: 0o600 })
-      return { ...host, server: listener, bridge }
+      return { ...host, server: listener, bridge, tunnel }
     }).map((started) => started.catch((error: unknown) => {
       console.error("Editspace remote host listener failed", { message: error instanceof Error ? error.message : "Unknown error" })
       return undefined
@@ -292,7 +300,7 @@ const start = async () => {
           session: listenerSession(`persist:editspace-host-${host.id}`, host.server),
           kind: "app" as const,
           guard: (contents: Electron.WebContents) => guardListener(contents, host.server.origin, false),
-          // A proxied Work host is shown by the Work view; a bridged Personal host is its own tab and count.
+          // A proxied Work host is shown by the Work view; a bridged Personal host or an SSH host is its own tab and count.
           within: tabWithin(host),
         })),
         ...pages.map((host) => ({ id: host.id, label: host.label, url: `${host.origin}/`, session: pageSession(`persist:editspace-host-${host.id}`), kind: "page" as const, guard: (contents: Electron.WebContents) => guardPage(contents, host.origin) })),
@@ -508,7 +516,9 @@ const start = async () => {
     const pageSessions = pages.map((host) => session.fromPartition(`persist:editspace-host-${host.id}`))
     const cookies = Promise.allSettled(pageSessions.map((partition) => keepSessionCookies(partition)))
       .then(() => Promise.allSettled((tabs?.sessions() ?? [isolated]).concat(pageSessions).map((partition) => partition.cookies.flushStore())))
-    void Promise.allSettled([cookies, voice.close()]).finally(() => Promise.allSettled(listeners.map((item) => item.server.close()))).finally(() => app.quit())
+    void Promise.allSettled([cookies, voice.close()])
+      .finally(() => Promise.allSettled([...listeners.map((item) => item.server.close()), ...remotes.map((item) => item.tunnel?.stop())]))
+      .finally(() => app.quit())
   })
   app.on("window-all-closed", () => app.quit())
   process.on("SIGTERM", () => app.quit())

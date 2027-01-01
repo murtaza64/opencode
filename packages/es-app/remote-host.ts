@@ -66,8 +66,11 @@ export const pageOrigin = (value: unknown) => {
  * "bridged" serves this machine's app against the host's paired gateway behind Cloudflare Access,
  * with the Access service token named by `access.keychain` (read from this machine's Keychain);
  * "ssh" is a Personal host read over pinned SSH as a peer of the bridged Personal listener (es-desktop ssh-peer.ts),
- * never a listener or page of its own. Its `origin` is `ssh://<id>`, an identity only, never fetched. */
-export type RemoteHost = HostLink & { mode: "proxy" | "page" | "bridged" | "ssh"; default?: boolean; profile: Profile; kind?: HostKind; access?: { keychain: string }; ssh?: SshTarget }
+ * never a listener or page of its own; "ssh-host" is a Personal host served over pinned SSH as an instance of its
+ * own: its own listener and tab, this machine's app against that host's Core and dashboard through an SSH tunnel
+ * (es-desktop ssh-tunnel.ts), needing no other host. For both, `origin` is `ssh://<id>`, an identity only, never
+ * fetched. */
+export type RemoteHost = HostLink & { mode: "proxy" | "page" | "bridged" | "ssh" | "ssh-host"; default?: boolean; profile: Profile; kind?: HostKind; access?: { keychain: string }; ssh?: SshTarget }
 /** A pinned SSH destination (`user@host` or `host`, never an option) and the host's loopback Core and dashboard ports. */
 export type SshTarget = { destination: string; corePort: number; dashboardPort: number }
 
@@ -83,15 +86,15 @@ export const remoteHosts = (value: unknown): RemoteHost[] => {
     const record = item && typeof item === "object" ? (item as Record<string, unknown>) : {}
     if (typeof record.id !== "string" || !ID.test(record.id) || record.id === "local") throw new Error("Invalid remote host id")
     const label = typeof record.label === "string" && record.label.trim() ? record.label.trim().slice(0, 40) : record.id
-    const mode = record.mode === "page" ? "page" : record.mode === "bridged" ? "bridged" : record.mode === "ssh" ? "ssh" : "proxy"
+    const mode = record.mode === "page" ? "page" : record.mode === "bridged" ? "bridged" : record.mode === "ssh" ? "ssh" : record.mode === "ssh-host" ? "ssh-host" : "proxy"
     const access = record.access && typeof record.access === "object" ? (record.access as Record<string, unknown>).keychain : undefined
     if (mode === "bridged" && (typeof access !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(access))) throw new Error("Bridged hosts need access.keychain")
     if (record.profile !== undefined && !PROFILES.includes(record.profile as string)) throw new Error("Invalid remote host profile")
     if (record.kind !== undefined && !KINDS.includes(record.kind as string)) throw new Error("Invalid remote host kind")
     // Proxied app hosts are Work; page and bridged hosts (behind Access) are Personal, unless configured otherwise.
     const profile = (record.profile ?? (mode === "proxy" ? "work" : "personal")) as Profile
-    // SSH reads arrive at the host as loopback trust; only a Personal host is read this way (contract §5b).
-    if (mode === "ssh") return { id: record.id, label, origin: `ssh://${record.id}`, mode, profile: personalOnly(profile), ssh: sshTarget(record.ssh), ...(record.kind ? { kind: record.kind as HostKind } : {}) } as RemoteHost
+    // SSH reads and writes arrive at the host as loopback trust; only a Personal host is reached this way (contract §5b).
+    if (mode === "ssh" || mode === "ssh-host") return { id: record.id, label, origin: `ssh://${record.id}`, mode, profile: personalOnly(profile), ssh: sshTarget(record.ssh), ...(record.kind ? { kind: record.kind as HostKind } : {}) } as RemoteHost
     return {
       id: record.id, label, origin: mode === "proxy" ? remoteOrigin(record.origin) : pageOrigin(record.origin), mode, profile,
       ...(mode === "bridged" ? { access: { keychain: access as string } } : {}),
@@ -114,7 +117,7 @@ export const shadowedPages = (hosts: readonly RemoteHost[]) =>
   }))
 
 /** The strip tab a host's tab sits within: a proxied Work host is shown by the Work view ("local") and opened from the
- * Hosts menu; every other host (a bridged Personal host included) is its own strip tab with its own count. */
+ * Hosts menu; every other host (a bridged Personal host or an SSH host included) is its own strip tab with its own count. */
 export const tabWithin = (host: Pick<RemoteHost, "mode" | "profile">) => host.mode === "proxy" && host.profile === "work" ? "local" : undefined
 
 /** Upstreams for one host's listener: the Core at the root, the dashboard under /es. */

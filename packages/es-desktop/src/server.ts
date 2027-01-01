@@ -119,7 +119,9 @@ export const serve = async (options: {
   releaseNotes?: ReleaseNotesStore
   // A remote execution host (validated tailnet origin) in place of the loopback services.
   // `bridge`: the host is reached through its paired gateway behind Cloudflare Access (bridge.ts).
-  remote?: { id: string; origin: string; bridge?: Bridge }
+  // `tunnel`: an SSH host (ssh-tunnel.ts): its Core and dashboard on loopback ports this machine forwards over
+  // pinned SSH. They arrive at the host as its own loopback, so no origin header is sent, as for the local services.
+  remote?: { id: string; origin: string; bridge?: Bridge; tunnel?: { opencode: string; dashboard: string; hosts: { opencode: string; dashboard: string } } }
   // Local performance journal directory (renderer reports + slow proxied requests); off when unset.
   perfDir?: string
   // The hosts this listener reports to the app, read per request once every listener is up.
@@ -149,9 +151,13 @@ export const serve = async (options: {
   if (remote && (options.opencode || options.dashboard || options.opencodeAuth))
     throw new Error("A remote host listener attaches to that host only")
   const bridge = remote?.bridge
+  const tunnel = remote?.tunnel
+  if (bridge && tunnel) throw new Error("A remote host is bridged or tunnelled, not both")
+  if (tunnel && (!loopbackService(tunnel.opencode) || !loopbackService(tunnel.dashboard)))
+    throw new Error("Tunnel upstreams must be loopback http origins")
   if (options.sshPeers?.length && !bridge) throw new Error("SSH peers attach only to a bridged listener")
   const sshPeers = new Map((options.sshPeers ?? []).map((item) => [item.id, item.peer]))
-  const remoteUpstreams = remote && (bridge ? bridgedTargets(remote.origin) : remoteTargets(remote.origin))
+  const remoteUpstreams = remote && (tunnel ?? (bridge ? bridgedTargets(remote.origin) : remoteTargets(remote.origin)))
   const targets = remote && remoteUpstreams
     ? { oc: remoteUpstreams.opencode, es: remoteUpstreams.dashboard }
     : { oc: serviceURL(options.opencode), es: serviceURL(options.dashboard) }
@@ -457,6 +463,8 @@ export const serve = async (options: {
             // A bridged gateway checks its own public origin on every request, and needs the Access token
             // and its pairing cookie (with the operator cookie for attention routes).
             ...(credentials ? { ...credentials, origin: remote!.origin, cookie: [credentials.cookie, operatorCookie].filter(Boolean).join("; ") } : {}),
+            // A tunnelled service is addressed as itself on its host, not as this machine's forwarded port.
+            ...(tunnel ? tunnelHeaders(tunnel.hosts[api?.[1] === "oc" ? "opencode" : "dashboard"], !!attention) : {}),
           },
         },
         (response) => {
@@ -542,8 +550,9 @@ export const serve = async (options: {
         if (!credentials) throw new Error("Bridged host not paired")
         return { url, headers: { ...credentials, origin: remote!.origin } as HeadersInit }
       }
-      // A remote dashboard trusts only its own public origin.
-      if (remote) return { url, headers: { origin: remote.origin } as HeadersInit }
+      // A remote dashboard trusts only its own public origin; a tunnelled one is reached as its own loopback.
+      if (remote && !tunnel) return { url, headers: { origin: remote.origin } as HeadersInit }
+      if (tunnel) return { url }
       return { url, headers: prefix === "/oc" && options.opencodeAuth ? { authorization: options.opencodeAuth } : undefined }
     },
     // Session events only: a Work view host's list follows its Core's global stream.
@@ -890,4 +899,12 @@ const bridgePage = (label: string, configured: boolean, error: string) => {
     ? `<p>Enter this host's pairing code (Pair a Phone on the host, or its code file). It is sent only to the host.</p>
 <form method="post" action="/__es/bridge/pair"><input name="code" dir="ltr" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required autofocus>${error ? `<p class="error" role="alert">${html(error)}</p>` : ""}<button type="submit">Pair</button></form>`
     : `<p class="error" role="alert">Sign-in needed: this computer has no access token for the host yet. Nothing was sent to it.</p>`}</main></html>`
+}
+
+/** An http origin on this machine's loopback: a forwarded SSH tunnel end. */
+const tunnelHeaders = (host: string, attention: boolean) => ({ host, ...(attention ? { origin: `http://${host}` } : {}) })
+
+const loopbackService = (value: string) => {
+  const url = URL.parse(value)
+  return !!url && url.protocol === "http:" && url.hostname === "127.0.0.1" && !!url.port && url.pathname === "/" && !url.username && !url.password && !url.search && !url.hash
 }
