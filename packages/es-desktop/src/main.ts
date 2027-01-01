@@ -3,7 +3,7 @@ import path from "node:path"
 import { readFile, writeFile } from "node:fs/promises"
 import { serve } from "./server"
 import { surfaceFinder, surfaceFrameFocused } from "./surface-find"
-import { localHost, personalWork, shadowedPages, tabWithin, type WorkHost } from "../../es-app/remote-host"
+import { hostLook, localHost, personalWork, shadowedPages, tabWithin, type WorkHost } from "../../es-app/remote-host"
 import { PERF_DIR } from "./perf-log"
 import { createTranscriber, createVoice, voiceTools } from "./voice"
 import { GLASSES_PICK_MS, pickDecision } from "./glasses-policy"
@@ -123,7 +123,7 @@ const start = async () => {
   // The Personal profile's look comes from its producer's private cache (descriptor + verified asset), never this
   // laptop's pywal; created only when a Personal listener exists, so Work alone is unchanged. A Personal host on a
   // listener (bridged, or a misconfigured proxy) gets this look or none, never Work's.
-  const personalAppearance = configured.some((host) => host.mode !== "page" && host.profile === "personal")
+  const personalAppearance = configured.some((host) => host.mode !== "page" && hostLook(host).kind === "personal")
     ? createAppearance({
         directory: process.env.ES_PERSONAL_APPEARANCE_DIR ?? path.join(app.getPath("home"), ".local/share/es-profile-appearance/personal"),
         receipt: path.join(app.getPath("userData"), "appearance-receipt-personal.json"),
@@ -132,6 +132,22 @@ const start = async () => {
         blur,
       })
     : undefined
+  // A host entry's own look ("look" in service-origins.json): a pywal-format folder WalStudio's "Save for host" writes,
+  // read like this machine's ~/.cache/wal but never it. One reader per look, made when a listener first needs it.
+  const hostLooks = new Map<string, ReturnType<typeof createAppearance>>()
+  const lookFor = (host: (typeof configured)[number]) => {
+    const look = hostLook(host)
+    if (look.kind === "local") return appearance
+    if (look.kind === "personal") return personalAppearance
+    const made = hostLooks.get(look.name) ?? createAppearance({
+      directory: path.join(process.env.ES_HOST_APPEARANCE_DIR ?? path.join(app.getPath("home"), ".local/share/es-host-appearance"), look.name),
+      receipt: path.join(app.getPath("userData"), `appearance-receipt-host-${look.name}.json`),
+      renderer: "studio-gaussian-1",
+      blur,
+    })
+    hostLooks.set(look.name, made)
+    return made
+  }
   // This machine's own identity, reported to its pages and used as the Local row's host id.
   const self = await serviceSelf(app.getPath("userData")).catch((error: unknown) => {
     console.error("Editspace host identity ignored", { message: error instanceof Error ? error.message : "Unknown error" })
@@ -221,8 +237,9 @@ const start = async () => {
         ...(sshPeers.length ? { sshPeers } : {}),
         // Dictation uses this laptop's microphone and Whisper, whichever host a tab shows.
         voice,
-        // A Work host shows this laptop's look; a Personal host shows the Personal profile's look, never Work's.
-        appearance: host.profile === "personal" ? personalAppearance : appearance,
+        // A host with its own look shows it; otherwise a Work or SSH host shows this laptop's look and any other Personal
+        // host the Personal profile's look, never Work's (remote-host.ts hostLook).
+        appearance: lookFor(host),
         // One app release, whichever host a tab shows: seen once, not per tab.
         releaseNotes,
         // Host tabs show placement natively, so the page needs no switcher of its own.
@@ -511,6 +528,7 @@ const start = async () => {
     state.closing = true
     appearance.close()
     personalAppearance?.close()
+    for (const look of hostLooks.values()) look.close()
     for (const partition of tabs?.sessions() ?? [isolated]) partition.flushStorageData()
     // Personal sign-in survives the restart (page-cookies.ts); every partition's cookies reach disk before quit.
     const pageSessions = pages.map((host) => session.fromPartition(`persist:editspace-host-${host.id}`))

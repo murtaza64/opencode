@@ -70,7 +70,14 @@ export const pageOrigin = (value: unknown) => {
  * own: its own listener and tab, this machine's app against that host's Core and dashboard through an SSH tunnel
  * (es-desktop ssh-tunnel.ts), needing no other host. For both, `origin` is `ssh://<id>`, an identity only, never
  * fetched. */
-export type RemoteHost = HostLink & { mode: "proxy" | "page" | "bridged" | "ssh" | "ssh-host"; default?: boolean; profile: Profile; kind?: HostKind; access?: { keychain: string }; ssh?: SshTarget }
+export type RemoteHost = HostLink & { mode: "proxy" | "page" | "bridged" | "ssh" | "ssh-host"; default?: boolean; profile: Profile; kind?: HostKind; access?: { keychain: string }; ssh?: SshTarget; look?: string }
+/** Which look a host's tab shows: `look` names its own (a WalStudio "Save for host" folder, es-desktop reads
+ * ~/.local/share/es-host-appearance/<look>/); without one an SSH host shows this machine's look, any other Personal host
+ * the Personal profile's look, and a Work host this machine's. */
+export type HostLook = { kind: "host"; name: string } | { kind: "local" } | { kind: "personal" }
+export const hostLook = (host: Pick<RemoteHost, "mode" | "profile" | "look">): HostLook =>
+  host.look ? { kind: "host", name: host.look } : host.mode === "ssh-host" || host.profile !== "personal" ? { kind: "local" } : { kind: "personal" }
+
 /** A pinned SSH destination (`user@host` or `host`, never an option) and the host's loopback Core and dashboard ports. */
 export type SshTarget = { destination: string; corePort: number; dashboardPort: number }
 
@@ -91,15 +98,18 @@ export const remoteHosts = (value: unknown): RemoteHost[] => {
     if (mode === "bridged" && (typeof access !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(access))) throw new Error("Bridged hosts need access.keychain")
     if (record.profile !== undefined && !PROFILES.includes(record.profile as string)) throw new Error("Invalid remote host profile")
     if (record.kind !== undefined && !KINDS.includes(record.kind as string)) throw new Error("Invalid remote host kind")
+    if (record.look !== undefined && (typeof record.look !== "string" || !ID.test(record.look))) throw new Error("Invalid remote host look")
+    const look = record.look ? { look: record.look as string } : {}
     // Proxied app hosts are Work; page and bridged hosts (behind Access) are Personal, unless configured otherwise.
     const profile = (record.profile ?? (mode === "proxy" ? "work" : "personal")) as Profile
     // SSH reads and writes arrive at the host as loopback trust; only a Personal host is reached this way (contract §5b).
-    if (mode === "ssh" || mode === "ssh-host") return { id: record.id, label, origin: `ssh://${record.id}`, mode, profile: personalOnly(profile), ssh: sshTarget(record.ssh), ...(record.kind ? { kind: record.kind as HostKind } : {}) } as RemoteHost
+    if (mode === "ssh" || mode === "ssh-host") return { id: record.id, label, origin: `ssh://${record.id}`, mode, profile: personalOnly(profile), ssh: sshTarget(record.ssh), ...(record.kind ? { kind: record.kind as HostKind } : {}), ...look } as RemoteHost
     return {
       id: record.id, label, origin: mode === "proxy" ? remoteOrigin(record.origin) : pageOrigin(record.origin), mode, profile,
       ...(mode === "bridged" ? { access: { keychain: access as string } } : {}),
       ...(record.kind ? { kind: record.kind as HostKind } : {}),
       ...(record.default === true && mode === "proxy" ? { default: true } : {}),
+      ...look,
     } as RemoteHost
   })
   if (new Set(hosts.map((host) => host.id)).size !== hosts.length) throw new Error("Duplicate remote host id")
