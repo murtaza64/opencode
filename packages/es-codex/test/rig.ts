@@ -1,17 +1,21 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { connect } from "node:net"
 import { homedir } from "node:os"
 import path from "node:path"
 import { spawn } from "node:child_process"
+import { holders } from "../src/claude"
 import { serve } from "../src/serve"
 import type { Send } from "../src/mail"
 
-// The real Codex program against a stand-in model, a stand-in opencode and a stand-in mailbox. Nothing signs in and
+// The real Codex and Claude Code programs against a stand-in model, a stand-in opencode and a stand-in mailbox. Nothing signs in and
 // nothing leaves the machine.
 
 export const CODEX = process.env.ES_CODEX_TEST_BIN ?? Bun.which("codex") ?? undefined
 
+export const CLAUDE = process.env.ES_CLAUDE_TEST_BIN ?? Bun.which("claude") ?? undefined
+
 type Item = Record<string, unknown>
-export type Ask = { text: string; outputs: string[]; tools: { type: string; name?: string; tools?: { name: string }[] }[] }
+export type Ask = { text: string; outputs: string[]; tools: { type: string; name?: string; tools?: { name: string }[] }[]; model?: string; effort?: unknown; /** Claude only: the whole conversation. */ raw?: string }
 /** What the stand-in model says next, from the newest message and the tool results since. */
 export type Script = (ask: Ask) => Item[] | Promise<Item[]>
 
@@ -24,6 +28,41 @@ export const use = (name: string, input: unknown, namespace?: string): Item => (
   arguments: JSON.stringify(input),
 })
 export const patch = (input: string): Item => ({ type: "custom_tool_call", call_id: `c${Math.random().toString(36).slice(2)}`, name: "apply_patch", input, status: "completed" })
+
+type ClaudeRequest = { model: string; messages: { role: string; content: string | { type: string; text?: string; content?: unknown }[] }[]; tools?: { name: string }[]; output_config?: unknown }
+/** The same script, spoken as Claude: `say` and `use` become its content blocks. */
+const claudeSays = async (script: Script, body: ClaudeRequest) => {
+  const blocks = (content: ClaudeRequest["messages"][number]["content"]) => (typeof content === "string" ? [{ type: "text", text: content }] : content)
+  const told = (block: { type: string; text?: string }) => (block.type === "text" && !block.text!.includes("<system-reminder>") ? [block.text!] : [])
+  const all = body.messages.filter((message) => message.role === "user").flatMap((message) => blocks(message.content))
+  const last = all.findLastIndex((block) => told(block).length)
+  const said = {
+    text: last < 0 ? "" : told(all[last]!)[0]!,
+    outputs: all.slice(last + 1).flatMap((block) => (block.type === "tool_result" ? [JSON.stringify(block.content)] : [])),
+    tools: (body.tools ?? []).map((tool) => ({ type: "function", name: tool.name })),
+    model: body.model,
+    effort: body.output_config,
+    raw: JSON.stringify(body.messages),
+  }
+  if (said.text.includes("signed out")) return Response.json({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }, { status: 401 })
+  const items = await script(said)
+  const event = (type: string, value: object) => `event: ${type}\ndata: ${JSON.stringify({ type, ...value })}\n\n`
+  const text = [
+    event("message_start", { message: { id: `msg_${Math.random().toString(36).slice(2)}`, type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 60, cache_read_input_tokens: 40, cache_creation_input_tokens: 0, output_tokens: 1 } } }),
+    ...items.flatMap((item, index) => {
+      const words = item.type === "message" ? (item.content as { text: string }[])[0]!.text : undefined
+      const name = item.namespace ? `${item.namespace}__${item.name}` : item.name
+      return [
+        event("content_block_start", { index, content_block: words !== undefined ? { type: "text", text: "" } : { type: "tool_use", id: `toolu_${Math.random().toString(36).slice(2)}`, name, input: {} } }),
+        event("content_block_delta", { index, delta: words !== undefined ? { type: "text_delta", text: words } : { type: "input_json_delta", partial_json: item.arguments } }),
+        event("content_block_stop", { index }),
+      ]
+    }),
+    event("message_delta", { delta: { stop_reason: items.some((item) => item.type !== "message") ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 20 } }),
+    event("message_stop", {}),
+  ].join("")
+  return new Response(text, { headers: { "content-type": "text/event-stream" } })
+}
 
 type Event = { directory: string; payload: { type: string; properties: Record<string, any> } }
 
@@ -42,6 +81,7 @@ export const rig = async (script: Script, settings: { config?: string; env?: (pl
     port: 0,
     idleTimeout: 0,
     fetch: async (request) => {
+      if (new URL(request.url).pathname === "/v1/messages") return claudeSays(script, (await request.json()) as ClaudeRequest)
       if (!request.url.endsWith("/responses")) return new Response("{}", { status: 404 })
       const body = (await request.json()) as { input: { type: string; role?: string; content?: { text?: string }[]; output?: unknown }[]; tools: Ask["tools"] }
       const last = body.input.findLastIndex((item) => item.type === "message" && item.role === "user")
@@ -110,11 +150,21 @@ export const rig = async (script: Script, settings: { config?: string; env?: (pl
       port: 0,
       upstream: `http://127.0.0.1:${upstream.port}`,
       database: path.join(root, "state/sessions.db"),
-      socket,
-      launch: () => {
+      claude: {
+        state: path.join(root, "c"),
+        hold: holders({
+          claude: CLAUDE ?? "claude",
+          self: [process.execPath, path.join(import.meta.dir, "../src/main.ts")],
+          env: {
+            PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, "claude"), NO_PROXY: "127.0.0.1", ANTHROPIC_BASE_URL: `http://127.0.0.1:${model.port}`, ANTHROPIC_API_KEY: "stand-in",
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_MAX_RETRIES: "0", ...settings.env?.({ home, root }),
+          },
+        }),
+      },
+      codex: { socket, launch: () => {
         rmSync(socket, { force: true })
         children.push(spawn(CODEX!, ["app-server", "--listen", `unix://${socket}`], { env: { PATH: process.env.PATH, HOME: home, CODEX_HOME: home, NO_PROXY: "127.0.0.1", ...settings.env?.({ home, root }) }, stdio: process.env.RIG_DEBUG ? "inherit" : "ignore", detached: true }))
-      },
+      } },
       send: settings.send?.({ home, root }) ?? (() => async (row, args, text) => {
         if (args.includes("gone#1")) throw new Error("no message gone#1")
         sent.push({ args, text, session: row.info.id })
@@ -164,8 +214,10 @@ export const rig = async (script: Script, settings: { config?: string; env?: (pl
     driver: () => now.running.driver,
     prompt: (id: string, text: string, more: object = {}) => api("POST", `/session/${id}/prompt_async?${at}`, { parts: [{ type: "text", text }], ...more }),
     messages: async (id: string) => (await api<{ info: any; parts: any[] }[]>("GET", `/session/${id}/message?${at}`)).body,
-    restart: async () => {
+    restart: async (meanwhile?: () => void) => {
       await now.running.stop()
+      meanwhile?.()
+      if (meanwhile) await Bun.sleep(200)
       now.running = start()
       await listen()
     },
@@ -174,6 +226,8 @@ export const rig = async (script: Script, settings: { config?: string; env?: (pl
       await now.running.stop()
       for (const child of children) if (child.pid) try { process.kill(-child.pid, "SIGKILL") } catch {}
       await Promise.all([model.stop(true), upstream.stop(true)])
+      for (const file of existsSync(path.join(root, "c")) ? readdirSync(path.join(root, "c")).filter((name) => name.endsWith(".sock")) : []) connect(path.join(root, "c", file)).on("error", () => {}).end('{"end":true}\n')
+      await Bun.sleep(300)
       rmSync(root, { recursive: true, force: true })
     },
   }

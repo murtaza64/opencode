@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Runs real Codex sessions behind the opencode session API, for Electric Sheep",
+  "description": "Runs real Codex and Claude Code sessions behind the opencode session API, for Electric Sheep",
   "bin": {
     "es-codex": "./src/main.ts"
   },

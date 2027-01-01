@@ -24,11 +24,12 @@ export const esMail =
   }
 
 export const createReports = (options: { send: Send; driver: () => Driver; editspace: string }) => {
+  const label = (row: Row) => options.driver().runtime(row.info.model?.providerID ?? "")?.label ?? "A"
   const desk = ["--editspace", options.editspace, "--to", "desk"]
   /** To whoever asked, when somebody did; else to Porter, who is only woken by sessions an agent started. */
   const result = async (row: Row, text: string, id: string) => {
     const request = row.origin?.request
-    const porter = (kind: string, note: string) => options.send(row, [...desk, "--kind", kind, "--request-id", id], `Codex session "${row.info.title}" (${row.info.id}) finished${note}:\n${text}`)
+    const porter = (kind: string, note: string) => options.send(row, [...desk, "--kind", kind, "--request-id", id], `${label(row)} session "${row.info.title}" (${row.info.id}) finished${note}:\n${text}`)
     if (!request) return porter(row.origin?.kind === "agent" ? "task" : "notice", "")
     return options
       .send(row, [...(request.editspace ? ["--editspace", request.editspace] : []), "--reply-to", request.mail, "--kind", "answer", "--request-id", id], text)

@@ -11,7 +11,12 @@ export type Origin = { kind: "person" | "agent"; request?: { mail: string; edits
 export type Row = {
   info: Session
   project: ProjectSummary | null
+  /** The program's own name for the conversation. */
   thread?: string
+  /** Claude Code only: the conversation exists on disk, so it is resumed rather than started. */
+  begun?: boolean
+  /** The process id of a terminal that has the conversation to itself. */
+  terminal?: number
   /** Proves to the Porter tools which session is calling. */
   token: string
   origin?: Origin

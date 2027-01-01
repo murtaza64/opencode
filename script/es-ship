@@ -4,7 +4,8 @@
 #   script/es-ship [REV]          scan, quick checks, build, install, restart, push dev
 #   script/es-ship rollback       put the previous daemon and Editspace.app back (no push)
 #   script/es-ship status         what is installed and what the previous builds are
-#   script/es-ship codex on       put Codex sessions in front of the daemon and point Editspace, the dashboard, agents and the phone gateway there
+#   script/es-ship codex on       put Codex and Claude Code sessions in front of the daemon and point Editspace, the dashboard, agents and the phone gateway there
+#   script/es-ship codex update   build and restart only that part; nothing else restarts and running turns go on
 #   script/es-ship codex off      point them back at the daemon and stop it
 #   script/es-ship slow           the slow checks, by hand: full typecheck and every test suite
 #
@@ -215,17 +216,17 @@ swap_codex() { # $1 = binary; puts the old one back if the new one does not answ
   die "the new Codex sessions build did not start; the old one is back. See ~/.local/share/es-codex/service.log"
 }
 
-write_codex_plist() { # $1 = codex program
+write_codex_plist() { # $1 = codex program. Claude Code is offered when it is installed.
   mkdir -p "$HOME/.local/share/es-codex" "$(dirname "$CODEX_PLIST")"
-  python3 - "$CODEX_PLIST" "$CODEX_LABEL" "$STATE/codex/current" "$1" "$HOME" <<'PY'
+  python3 - "$CODEX_PLIST" "$CODEX_LABEL" "$STATE/codex/current" "$1" "$HOME" "$(command -v claude || true)" <<'PY'
 import plistlib, sys
-target, label, program, codex, home = sys.argv[1:]
+target, label, program, codex, home, claude = sys.argv[1:]
 log = f"{home}/.local/share/es-codex/service.log"
 job = {"Label": label, "ProgramArguments": [program, "serve"], "KeepAlive": True, "RunAtLoad": True,
        # Codex turns outlive a restart of this job.
        "AbandonProcessGroup": True, "LimitLoadToSessionType": "Aqua", "WorkingDirectory": home,
        "EnvironmentVariables": {"PATH": f"{home}/.local/bin:{home}/dotfiles/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-                                "ES_CODEX_BIN": codex},
+                                "ES_CODEX_BIN": codex, **({"ES_CLAUDE_BIN": claude} if claude else {})},
        "StandardOutPath": log, "StandardErrorPath": log}
 with open(target, "wb") as f:
     plistlib.dump(job, f)
@@ -360,6 +361,19 @@ cmd_codex() {
       restart_clients "$CODEX_URL"
       step "done: pick a Codex model in a new session"
       ;;
+    update)
+      cd "$ROOT"
+      [[ -x "$BUN" && "$("$BUN" --version)" == 1.3.14 ]] || die "bun 1.3.14 missing at $BUN (set ES_SHIP_BUN)"
+      [[ -e "$CODEX_PLIST" ]] || die "not installed yet: run es-ship codex on"
+      local codex; codex=$(command -v codex) || die "no codex on PATH"
+      step "build Codex and Claude Code sessions"
+      local built; built=$STATE/codex/$(date +%Y%m%dT%H%M%S)/es-codex
+      build_codex "$built" >/dev/null
+      step "restart them at $CODEX_URL"
+      write_codex_plist "$codex"
+      swap_codex "$built"
+      step "done"
+      ;;
     off)
       idle_or_die
       restart_guard
@@ -371,7 +385,7 @@ cmd_codex() {
       "$STATE/codex/current" stop || true
       step "done: everything talks to the daemon again. Codex's own session files are untouched"
       ;;
-    *) die "es-ship codex on|off" ;;
+    *) die "es-ship codex on|update|off" ;;
   esac
 }
 
@@ -533,6 +547,6 @@ case "${1:-}" in
   rollback) cmd_rollback ;;
   codex) cmd_codex "${2:-}" ;;
   slow) cmd_slow ;;
-  -h|--help) sed -n '2,24p' "$0" ;;
+  -h|--help) sed -n '2,25p' "$0" ;;
   *) cmd_ship "${1:-}" ;;
 esac

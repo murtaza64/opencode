@@ -1,10 +1,9 @@
 import type { GlobalSession, Project, Provider, Session, SessionV1InputPayload, SessionV1InputUpdatePayload } from "@opencode-ai/sdk/v2"
-import { PROVIDER, Refused, type Driver } from "./driver"
+import { Refused, type Driver, type Model as Offered, type Runtime } from "./driver"
 import { eventID, sessionID } from "./id"
-import type { CodexModel } from "./protocol"
 import type { Row } from "./store"
 
-// The opencode session API with Codex sessions in it. A request about a Codex session is answered here, a list is
+// The opencode session API with Codex and Claude Code sessions in it. A request about one of those is answered here, a list is
 // answered by both, and everything else goes to opencode untouched, so a client needs only a different address.
 
 type Model = { providerID: string; modelID?: string; id?: string; variant?: string }
@@ -59,8 +58,10 @@ export const createFront = (options: { upstream: string; driver: Driver; tools: 
     if (!found?.id) return { id: "global", summary: null }
     return { id: found.id, summary: { id: found.id, worktree: found.worktree, ...(found.name ? { name: found.name } : {}) } }
   }
-  const model = (value: Model | undefined) => ({ providerID: PROVIDER, id: value?.id ?? value?.modelID ?? "default", ...(value?.variant ? { variant: value.variant } : {}) })
-  const create = async (directory: string, body: CreateBody) => {
+  const model = (value: Model) => ({ providerID: value.providerID, id: value.id ?? value.modelID ?? "default", ...(value.variant ? { variant: value.variant } : {}) })
+  /** The program a model belongs to, when it is one of ours. */
+  const runs = (value: Model | undefined) => (value ? driver.runtime(value.providerID) : undefined)
+  const create = async (directory: string, body: CreateBody, chosen: Model, program: Runtime) => {
     const existing = body.id ? store.get(body.id) : undefined
     if (existing) return existing
     const id = body.id ?? sessionID()
@@ -72,25 +73,25 @@ export const createFront = (options: { upstream: string; driver: Driver; tools: 
         slug: id.slice(-8).toLowerCase(),
         projectID: where.id,
         directory,
-        title: body.title ?? "New Codex session",
-        version: "codex",
-        agent: body.agent ?? "codex",
-        model: model(body.model),
+        title: body.title ?? `New ${program.label} session`,
+        version: program.provider,
+        agent: body.agent ?? program.provider,
+        model: model(chosen),
         ...(body.parentID ? { parentID: body.parentID } : {}),
         ...(body.permission ? { permission: body.permission } : {}),
-        metadata: { ...body.metadata, runtime: PROVIDER },
+        metadata: { ...body.metadata, runtime: program.provider },
         time: { created: now, updated: now },
       },
       where.summary,
     )
   }
-  /** An opencode session nobody has written in yet becomes a Codex one when its first message picks Codex. */
-  const adopt = async (id: string) => {
+  /** An opencode session nobody has written in yet becomes one of ours when its first message picks such a model. */
+  const adopt = async (id: string, chosen: Model, program: Runtime) => {
     const session = (await fetch(`${options.upstream}/session/${id}`).then((response) => (response.ok ? response.json() : undefined))) as Session | undefined
     if (!session) throw new Refused("Session not found", 404)
     const messages = (await fetch(`${options.upstream}/session/${id}/message?directory=${encodeURIComponent(session.directory)}&limit=1`).then((response) => response.json())) as unknown[]
-    if (messages.length) throw new Refused("This session already runs on opencode. Start a new session to use Codex.")
-    return create(session.directory, session)
+    if (messages.length) throw new Refused(`This session already runs on opencode. Start a new session to use ${program.label}.`)
+    return create(session.directory, session, chosen, program)
   }
 
   const shown = (row: Row): GlobalSession => ({ ...row.info, project: row.project })
@@ -110,22 +111,22 @@ export const createFront = (options: { upstream: string; driver: Driver; tools: 
   /** opencode still holds the empty record of an adopted session; only one of the two may show. */
   const others = <T extends { id: string }>(list: T[]) => list.filter((session) => !store.get(session.id))
 
-  const provider = (models: CodexModel[]): Provider => ({
-    id: PROVIDER,
-    name: "Codex",
+  const provider = (program: Runtime, models: Offered[]): Provider => ({
+    id: program.provider,
+    name: program.label,
     source: "custom",
     env: [],
     options: {},
     models: Object.fromEntries(
       models.map((item) => {
-        const image = item.inputModalities.includes("image")
+        const image = item.image
         return [
-          item.model,
+          item.id,
           {
-            id: item.model,
-            providerID: PROVIDER,
-            api: { id: item.model, url: "", npm: "" },
-            name: item.displayName,
+            id: item.id,
+            providerID: program.provider,
+            api: { id: item.id, url: "", npm: "" },
+            name: item.name,
             capabilities: {
               temperature: false,
               reasoning: true,
@@ -141,7 +142,7 @@ export const createFront = (options: { upstream: string; driver: Driver; tools: 
             options: {},
             headers: {},
             release_date: "",
-            variants: Object.fromEntries(item.supportedReasoningEfforts.map((effort) => [effort.reasoningEffort, { reasoningEffort: effort.reasoningEffort }])),
+            variants: Object.fromEntries(item.efforts.map((effort) => [effort, { reasoningEffort: effort }])),
           },
         ]
       }),
@@ -262,13 +263,15 @@ export const createFront = (options: { upstream: string; driver: Driver; tools: 
       }),
     "/config/providers": (request) =>
       both<{ providers: Provider[]; default: Record<string, string> }>(request, async (value) => {
-        // A Mac without Codex, or one still starting it, simply does not offer it.
-        const models = await Promise.race([driver.models().catch(() => []), Bun.sleep(3_000).then(() => [])])
-        if (!models.length) return value
+        // A Mac without one of these programs, or one still starting it, simply does not offer it.
+        const offers = await Promise.all(
+          driver.providers().map(async (program) => ({ program, models: await Promise.race([program.models().catch(() => []), Bun.sleep(3_000).then(() => [])]) })),
+        )
+        const own = offers.filter((offer) => offer.models.length)
         return {
           ...value,
-          providers: [...value.providers, provider(models)],
-          default: { ...value.default, [PROVIDER]: (models.find((item) => item.isDefault) ?? models[0]!).model },
+          providers: [...value.providers, ...own.map((offer) => provider(offer.program, offer.models))],
+          default: { ...value.default, ...Object.fromEntries(own.map((offer) => [offer.program.provider, (offer.models.find((item) => item.isDefault) ?? offer.models[0]!).id])) },
         }
       }),
   }
@@ -279,7 +282,6 @@ export const createFront = (options: { upstream: string; driver: Driver; tools: 
     })
 
   const send = (row: Row, body: PromptBody) => {
-    if (body.model && body.model.providerID !== PROVIDER) throw new Refused("This session runs on Codex. Start a new session to use another model.")
     if (body.model) select(row, body.model)
     const parts = body.parts ?? []
     const text = parts.filter((part) => part.type === "text" && !part.synthetic).map((part) => part.text ?? "").join("\n\n")
@@ -296,7 +298,9 @@ export const createFront = (options: { upstream: string; driver: Driver; tools: 
       message,
     )
   }
+  const label = (row: Row) => driver.runtime(row.info.model?.providerID ?? "")?.label ?? "another program"
   const select = (row: Row, value: Model) => {
+    if (value.providerID !== row.info.model?.providerID) throw new Refused(`This session runs on ${label(row)}. Start a new session to use another model.`)
     const next = model(value)
     if (next.id === row.info.model?.id && next.variant === row.info.model?.variant) return
     driver.touch(row, { model: next, preferredModel: next })
@@ -311,7 +315,6 @@ export const createFront = (options: { upstream: string; driver: Driver; tools: 
         return json(row.info)
       case "PATCH ": {
         const change = await body<{ title?: string; time?: { archived?: number | null }; model?: Model; metadata?: Session["metadata"]; permission?: Session["permission"] }>()
-        if (change.model && change.model.providerID !== PROVIDER) throw new Refused("This session runs on Codex. Start a new session to use another model.")
         if (change.model) select(row, change.model)
         const time = { ...row.info.time }
         if (change.time?.archived === null) delete time.archived
@@ -319,7 +322,7 @@ export const createFront = (options: { upstream: string; driver: Driver; tools: 
         row.info = { ...row.info, time }
         driver.touch(row, {
           ...(change.title ? { title: change.title } : {}),
-          ...(change.metadata ? { metadata: { ...change.metadata, runtime: PROVIDER, codex: row.info.metadata?.codex } } : {}),
+          ...(change.metadata ? { metadata: { ...change.metadata, ...kept(row) } } : {}),
           ...(change.permission ? { permission: change.permission } : {}),
         })
         return json(row.info)
@@ -382,15 +385,24 @@ export const createFront = (options: { upstream: string; driver: Driver; tools: 
       case "POST input/:id/handle":
         return json(driver.handle(row, rest[1]!, await body<{ disposition: "acknowledged" | "replied"; replyID?: string }>()))
       default:
-        return problem(400, `Codex sessions do not support ${rest[0] ?? "this"} in Electric Sheep yet`)
+        return problem(400, `${label(row)} sessions do not support ${rest[0] ?? "this"} in Electric Sheep yet`)
     }
   }
 
   const fetchHandler = async (request: Request): Promise<Response> => {
     // A web page must not reach this through a name it points at this machine.
     if (!LOOPBACK.test(request.headers.get("host") ?? "")) return problem(403, "Loopback only")
+    // Nor start work here: browsers say when a request comes from another site's page.
+    if (request.method !== "GET" && request.headers.get("sec-fetch-site") === "cross-site") return problem(403, "Not from another site")
     const url = new URL(request.url)
     if (url.pathname === "/porter/mcp") return options.tools(request)
+    const lent = /^\/es-codex\/terminal\/(ses_[\w-]+)$/.exec(url.pathname)
+    if (lent && request.method === "POST") {
+      const row = store.get(lent[1]!)
+      if (!row) return problem(404, "No such session")
+      await driver.lend(row, ((await request.json()) as { pid: number }).pid)
+      return json({ thread: row.thread })
+    }
     if (request.method === "GET" && url.pathname === "/global/event") return events(request)
     if (request.method === "GET" && url.pathname === "/event") return events(request, url.searchParams.get("directory") ?? decodeURIComponent(request.headers.get("x-opencode-directory") ?? ""))
     const list = request.method === "GET" ? lists[url.pathname] : undefined
@@ -406,10 +418,11 @@ export const createFront = (options: { upstream: string; driver: Driver; tools: 
     if (url.pathname === "/session" && request.method === "POST") {
       const text = await request.text()
       const body = (text ? JSON.parse(text) : {}) as CreateBody
-      if (body.model?.providerID !== PROVIDER) return forward(request, text)
+      const program = runs(body.model)
+      if (!body.model || !program) return forward(request, text)
       const directory = url.searchParams.get("directory") ?? decodeURIComponent(request.headers.get("x-opencode-directory") ?? "")
       if (!directory) return problem(400, "Say which directory the session works in")
-      return json((await create(directory, body)).info)
+      return json((await create(directory, body, body.model, program)).info)
     }
     const session = /^\/session\/(ses_[\w-]+)(?:\/(.*))?$/.exec(url.pathname)
     if (!session) return forward(request)
@@ -418,8 +431,11 @@ export const createFront = (options: { upstream: string; driver: Driver; tools: 
     if (row) return own(request, url, row, rest)
     if (request.method !== "POST" || !["prompt_async", "message"].includes(rest[0] ?? "")) return forward(request)
     const text = await request.text()
-    if (!text.includes(`"${PROVIDER}"`) || (JSON.parse(text) as PromptBody).model?.providerID !== PROVIDER) return forward(request, text)
-    return own(new Request(request.url, { method: "POST", headers: request.headers, body: text }), url, await adopt(session[1]!), rest)
+    // Most of these are long opencode prompts: read one only when it can be ours.
+    const chosen = driver.providers().some((program) => text.includes(`"${program.provider}"`)) ? (JSON.parse(text) as PromptBody).model : undefined
+    const program = runs(chosen)
+    if (!chosen || !program) return forward(request, text)
+    return own(new Request(request.url, { method: "POST", headers: request.headers, body: text }), url, await adopt(session[1]!, chosen, program), rest)
   }
 
   return {
@@ -434,4 +450,6 @@ export const createFront = (options: { upstream: string; driver: Driver; tools: 
       }),
   }
 }
+/** What a client may not overwrite: which program runs the session, and its own name for it. */
+const kept = (row: Row) => Object.fromEntries(Object.entries(row.info.metadata ?? {}).filter(([key]) => ["runtime", "codex", "claude"].includes(key)))
 const IMAGE = /^image\/(png|jpeg|webp|gif)$/

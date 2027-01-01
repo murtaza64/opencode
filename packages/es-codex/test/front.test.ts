@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { CODEX, rig, say, use } from "./rig"
+import { CLAUDE, CODEX, rig, say, use } from "./rig"
 
 const gate = Promise.withResolvers<void>()
 const r = CODEX
@@ -25,7 +25,7 @@ live("lists hold both kinds of session, and everything else reaches opencode unc
   expect((await r!.api("POST", "/anything/else?x=1", { a: 1 })).body).toEqual({ echo: "/anything/else", body: '{"a":1}' })
   expect((await r!.api("POST", `/session?${r!.at}`, { model: { providerID: "openrouter", id: "x" } })).body.body).toEqual({ model: { providerID: "openrouter", id: "x" } })
   const providers = (await r!.api("GET", "/config/providers")).body
-  expect(providers.providers.map((item: any) => item.id)).toEqual(["openrouter", "codex"])
+  expect(providers.providers.map((item: any) => item.id)).toEqual(["openrouter", "codex", ...(CLAUDE ? ["claude-code"] : [])])
   expect(Object.keys(providers.providers[1].models)).toContain(providers.default.codex)
 })
 
@@ -76,6 +76,7 @@ live("a Codex event never lands inside one of opencode's", async () => {
 
 live("only this machine may call it", async () => {
   expect((await fetch(`${r!.url()}/session`, { headers: { host: "evil.example" } })).status).toBe(403)
+  expect((await fetch(`${r!.url()}/session?${r!.at}`, { method: "POST", headers: { "sec-fetch-site": "cross-site" }, body: '{"model":{"providerID":"codex"}}' })).status).toBe(403)
 })
 
 live("restarting this service leaves a running turn alone and picks it up again", async () => {

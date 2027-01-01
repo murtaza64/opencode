@@ -2,7 +2,7 @@ import type { Json } from "./protocol"
 import type { Row } from "./store"
 
 // The three tools every session gets for reaching Porter, as a stateless MCP server over HTTP. The token in the
-// session's own Codex config says who is calling; the caller never names itself.
+// session's own settings says who is calling; the caller never names itself.
 
 export type Call = { tool: "report_progress" | "ask_porter" | "hand_over"; text: string; id: string }
 
@@ -53,8 +53,8 @@ export const serveTools = (options: { session: (token: string) => Row | undefine
   const result = (value: string, isError = false) => reply({ content: [{ type: "text", text: value }], ...(isError ? { isError } : {}) })
   if (!tool) return result("No such tool", true)
   if (!body) return result("Say something in `text`", true)
-  // Codex names the call, so a retried request stays one piece of mail.
-  const id = message.params?._meta?.callId
+  // Codex and Claude Code both name the call, so a retried request stays one piece of mail.
+  const id = message.params?._meta?.callId ?? message.params?._meta?.["claudecode/toolUseId"]
   return options.call(row, { tool, text: body, id: typeof id === "string" ? id : crypto.randomUUID() }).then(
     (value) => result(value),
     (error) => result(error instanceof Error ? error.message : String(error), true),
