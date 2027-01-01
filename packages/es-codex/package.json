@@ -1,0 +1,21 @@
+{
+  "name": "@opencode-ai/es-codex",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Runs real Codex sessions behind the opencode session API, for Electric Sheep",
+  "bin": {
+    "es-codex": "./src/main.ts"
+  },
+  "scripts": {
+    "start": "bun src/main.ts serve",
+    "test": "bun test",
+    "typecheck": "tsgo --noEmit"
+  },
+  "devDependencies": {
+    "@opencode-ai/sdk": "workspace:*",
+    "@types/bun": "catalog:",
+    "@typescript/native-preview": "catalog:"
+  }
+}

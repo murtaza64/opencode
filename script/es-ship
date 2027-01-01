@@ -4,6 +4,8 @@
 #   script/es-ship [REV]          scan, quick checks, build, install, restart, push dev
 #   script/es-ship rollback       put the previous daemon and Editspace.app back (no push)
 #   script/es-ship status         what is installed and what the previous builds are
+#   script/es-ship codex on       put Codex sessions in front of the daemon and point Editspace, the dashboard and agents there
+#   script/es-ship codex off      point them back at the daemon and stop it
 #   script/es-ship slow           the slow checks, by hand: full typecheck and every test suite
 #
 # Run it from a lane of murtaza64/opencode whose @ is REV, or an empty change on top of REV.
@@ -14,6 +16,8 @@
 # turn runs and no permission or question waits (stops if one does) -> stop the daemon -> clone its database
 # -> switch ~/.local/bin/opencode to the new build -> start it under launchd -> health check (switches back
 # on failure) -> swap Editspace.app -> push dev.
+#
+# Once `codex on` has run, every ship also builds packages/es-codex and restarts it; running Codex turns go on.
 #
 # Env: ES_SHIP_SKIP=daemon|app   leave one part out.  ES_SHIP_NO_PUSH=1   install only.
 #      ES_SHIP_GGSHIELD=1        also run ggshield on the diff (sends it to GitGuardian).
@@ -30,6 +34,12 @@ DB_DIR=$HOME/.local/share/opencode
 LAUNCHER=$HOME/.local/bin/opencode
 APP=/Applications/Editspace.app
 KEEP=${ES_SHIP_KEEP:-3}
+CODEX_LABEL=com.murtaza.es-codex
+CODEX_PLIST=$HOME/Library/LaunchAgents/$CODEX_LABEL.plist
+CODEX_URL=http://127.0.0.1:4098
+DASH_LABEL=com.murtaza.es-dashboard
+DASH_PLIST=$HOME/Library/LaunchAgents/$DASH_LABEL.plist
+ORIGINS=${ES_SHIP_ORIGINS:-$HOME/Library/Application Support/Editspace/service-origins.json}
 export PATH="$(dirname "$BUN"):/opt/homebrew/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" HUSKY=0
 unset OPENCODE_DB OPENCODE_URL
 
@@ -170,12 +180,167 @@ swap_app() { # $1 = built Editspace.app
   return 0
 }
 
+# ---------- Codex sessions (packages/es-codex) ----------
+build_codex() { # $1 = output file
+  mkdir -p "$(dirname "$1")"
+  "$BUN" build --compile --target=bun-darwin-arm64 --outfile "$1.tmp" "$ROOT/packages/es-codex/src/main.ts"
+  mv "$1.tmp" "$1"
+}
+
+reload_job() { # $1 = label, $2 = plist
+  launchctl bootout "$DOMAIN/$1" 2>/dev/null || true
+  for _ in $(seq 60); do launchctl print "$DOMAIN/$1" >/dev/null 2>&1 || break; sleep 0.5; done
+  launchctl enable "$DOMAIN/$1"
+  launchctl bootstrap "$DOMAIN" "$2"
+}
+
+codex_healthy_now() { curl -sf --max-time 3 "$CODEX_URL/global/health" >/dev/null; }
+
+codex_healthy() {
+  for _ in $(seq 60); do codex_healthy_now && return 0; sleep 0.5; done
+  return 1
+}
+
+swap_codex() { # $1 = binary; puts the old one back if the new one does not answer
+  local old; old=$(readlink "$STATE/codex/current" 2>/dev/null || true)
+  ln -sfn "$1" "$STATE/codex/current"
+  reload_job "$CODEX_LABEL" "$CODEX_PLIST"
+  codex_healthy && return 0
+  [[ -n "$old" && "$old" != "$1" ]] || die "Codex sessions did not start; see ~/.local/share/es-codex/service.log"
+  ln -sfn "$old" "$STATE/codex/current"
+  reload_job "$CODEX_LABEL" "$CODEX_PLIST"
+  die "the new Codex sessions build did not start; the old one is back. See ~/.local/share/es-codex/service.log"
+}
+
+write_codex_plist() { # $1 = codex program
+  mkdir -p "$HOME/.local/share/es-codex" "$(dirname "$CODEX_PLIST")"
+  python3 - "$CODEX_PLIST" "$CODEX_LABEL" "$STATE/codex/current" "$1" "$HOME" <<'PY'
+import plistlib, sys
+target, label, program, codex, home = sys.argv[1:]
+log = f"{home}/.local/share/es-codex/service.log"
+job = {"Label": label, "ProgramArguments": [program, "serve"], "KeepAlive": True, "RunAtLoad": True,
+       # Codex turns outlive a restart of this job.
+       "AbandonProcessGroup": True, "LimitLoadToSessionType": "Aqua", "WorkingDirectory": home,
+       "EnvironmentVariables": {"PATH": f"{home}/.local/bin:{home}/dotfiles/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+                                "ES_CODEX_BIN": codex},
+       "StandardOutPath": log, "StandardErrorPath": log}
+with open(target, "wb") as f:
+    plistlib.dump(job, f)
+PY
+}
+
+point_url() { # $1 = a job's plist, $2 = url. Keeps the original (often a link into dotfiles) for `codex off`.
+  local saved="$STATE/codex/before/$(basename "$1")"
+  [[ -e "$1" ]] || return 0
+  mkdir -p "$STATE/codex/before"
+  [[ -e "$saved" || -L "$saved" ]] || cp -P "$1" "$saved"
+  python3 - "$1" "$2" <<'PY'
+import os, plistlib, sys
+path, url = sys.argv[1:]
+with open(path, "rb") as f:
+    job = plistlib.load(f)
+job.setdefault("EnvironmentVariables", {})["OPENCODE_URL"] = url
+with open(path + ".tmp", "wb") as f:
+    plistlib.dump(job, f)
+os.replace(path + ".tmp", path)
+PY
+}
+
+restore_url() { # $1 = a job's plist
+  local saved="$STATE/codex/before/$(basename "$1")"
+  [[ -e "$saved" || -L "$saved" ]] || return 0
+  rm -f "$1"; mv "$saved" "$1"
+}
+
+point_app() { # $1 = url, or "" for what it was before
+  python3 - "$ORIGINS" "$1" "$STATE/codex/before/app-origin" <<'PY'
+import json, os, sys
+path, url, saved = sys.argv[1:]
+config = json.load(open(path)) if os.path.exists(path) else {}
+if url:
+    if not os.path.exists(saved):
+        os.makedirs(os.path.dirname(saved), exist_ok=True)
+        with open(saved, "w") as f:
+            json.dump(config.get("opencode"), f)
+    config["opencode"] = url
+elif os.path.exists(saved):
+    before = json.load(open(saved))
+    config.pop("opencode", None)
+    if before:
+        config["opencode"] = before
+    os.remove(saved)
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with open(path + ".tmp", "w") as f:
+    json.dump(config, f, indent=2)
+os.replace(path + ".tmp", path)
+PY
+}
+
+restart_clients() { # the daemon (its agents' shells inherit the address), the dashboard, the app
+  step "restart daemon, dashboard and Editspace on the new address"
+  stop_daemon; start_daemon
+  for _ in $(seq 360); do [[ -n "$(daemon_version)" ]] && break; sleep 0.5; done
+  [[ -n "$(daemon_version)" ]] || die "the daemon did not come back; see ~/.local/share/opencode/server.log"
+  [[ -e "$DASH_PLIST" ]] && reload_job "$DASH_LABEL" "$DASH_PLIST"
+  if pgrep -f "$APP/Contents/MacOS/" >/dev/null; then
+    osascript -e 'tell application "Editspace" to quit' >/dev/null 2>&1 || true
+    for _ in $(seq 40); do pgrep -f "$APP/Contents/MacOS/" >/dev/null || break; sleep 0.5; done
+    open "$APP"
+  fi
+  return 0
+}
+
+idle_or_die() {
+  local busy; busy=$(runtime_busy) || die "daemon did not answer /global/runtime; nothing changed"
+  [[ -z "$busy" ]] || { echo "$busy" >&2; die "a turn is running or a prompt is waiting (above); nothing changed"; }
+}
+
+restart_guard() { # `codex off` stops the Codex program, so no Codex turn may be running
+  local busy; busy=$(URL=$CODEX_URL runtime_busy) || return 0
+  [[ -z "$busy" ]] || { echo "$busy" >&2; die "a Codex turn is running or a prompt is waiting (above); nothing changed"; }
+}
+
+cmd_codex() {
+  case "${1:-}" in
+    on)
+      cd "$ROOT"
+      [[ -x "$BUN" && "$("$BUN" --version)" == 1.3.14 ]] || die "bun 1.3.14 missing at $BUN (set ES_SHIP_BUN)"
+      local codex; codex=$(command -v codex) || die "no codex on PATH: install Codex and sign in first"
+      "$codex" login status >/dev/null 2>&1 || die "Codex is not signed in: run codex login first"
+      idle_or_die
+      step "build Codex sessions ($("$codex" --version))"
+      local built; built=$STATE/codex/$(date +%Y%m%dT%H%M%S)/es-codex
+      build_codex "$built" >/dev/null
+      step "start it at $CODEX_URL"
+      write_codex_plist "$codex"
+      swap_codex "$built"
+      point_url "$PLIST" "$CODEX_URL"; point_url "$DASH_PLIST" "$CODEX_URL"; point_app "$CODEX_URL"
+      echo "$CODEX_URL" > "$STATE/codex/url"
+      restart_clients
+      step "done: pick a Codex model in a new session"
+      ;;
+    off)
+      idle_or_die
+      restart_guard
+      restore_url "$PLIST"; restore_url "$DASH_PLIST"; point_app ""
+      rm -f "$STATE/codex/url"
+      restart_clients
+      launchctl bootout "$DOMAIN/$CODEX_LABEL" 2>/dev/null || true
+      rm -f "$CODEX_PLIST"
+      "$STATE/codex/current" stop || true
+      step "done: everything talks to the daemon again. Codex's own session files are untouched"
+      ;;
+    *) die "es-ship codex on|off" ;;
+  esac
+}
+
 # ---------- subcommands ----------
 cmd_status() {
   local v; v=$(daemon_version); echo "daemon running: ${v:-none}"
   echo "daemon current:  $(readlink "$STATE/daemon/current" 2>/dev/null || echo -)"
   echo "daemon previous: $(readlink "$STATE/daemon/previous" 2>/dev/null || echo -)"
   launchctl print "$DOMAIN/$LABEL" 2>/dev/null | grep -E '^\s*(state|pid) =' | sed 's/^[[:space:]]*/launchd /' || echo "launchd: not loaded"
+  echo "codex sessions:  $([[ -e "$CODEX_PLIST" ]] && { codex_healthy_now && echo "running at $CODEX_URL" || echo "installed, not answering"; } || echo off)"
   echo "app: $(cat "$STATE/app/current.rev" 2>/dev/null || echo -), previous kept: $([[ -d "$STATE/app/previous" ]] && echo yes || echo no)"
   echo "db backups:"; ls -1dt "$STATE"/db-backups/*/ 2>/dev/null | sed 's/^/  /'
 }
@@ -210,6 +375,7 @@ cmd_slow() {
   run typecheck-all bun turbo typecheck --continue
   run es-app bash -c 'cd packages/es-app && bun run test'
   run es-desktop bash -c 'cd packages/es-desktop && bun run test'
+  run es-codex bash -c 'cd packages/es-codex && bun test'
   run es-android bash -c 'cd packages/es-android && bun test src'
   run opencode bash -c 'cd packages/opencode && bun test'
   echo "Browser suites are separate: packages/es-app/test/*.browser.mjs, packages/es-desktop/test/*.mjs (node <file>)."
@@ -249,9 +415,10 @@ cmd_ship() {
   local pids=() names=()
   bg() { local name=$1; shift; ( "$@" ) >"$logs/$name.log" 2>&1 & pids+=($!); names+=("$name"); }
   local p
-  for p in opencode es-app es-desktop es-android; do bg "typecheck-$p" bash -c "cd packages/$p && bun run typecheck"; done
+  for p in opencode es-app es-desktop es-android es-codex; do bg "typecheck-$p" bash -c "cd packages/$p && bun run typecheck"; done
   [[ "${ES_SHIP_SKIP:-}" == daemon ]] || bg build-daemon bash -c "cd packages/opencode && OPENCODE_CHANNEL=personal OPENCODE_VERSION=$version bun run script/build.ts --single --skip-install --skip-embed-web-ui"
   [[ "${ES_SHIP_SKIP:-}" == app ]] || bg build-app bash -c "cd packages/es-desktop && ES_RELEASE=$short bun run build && bun run package"
+  [[ -e "$CODEX_PLIST" ]] && bg build-codex build_codex "$STATE/codex/$short/es-codex"
   local failed=0 i
   for i in "${!pids[@]}"; do
     if wait "${pids[$i]}"; then echo "  ok   ${names[$i]}"; else echo "  FAIL ${names[$i]}: $logs/${names[$i]}.log"; tail -15 "$logs/${names[$i]}.log" | sed 's/^/    /'; failed=1; fi
@@ -298,6 +465,11 @@ PY
       case "${d%/}/opencode" in "$(readlink "$STATE/daemon/previous")"|"$(readlink "$STATE/daemon/current")") ;; *) rm -rf "$d" ;; esac; done
   fi
 
+  if [[ -e "$CODEX_PLIST" ]]; then
+    step "restart Codex sessions"
+    swap_codex "$STATE/codex/$short/es-codex"
+  fi
+
   if [[ "${ES_SHIP_SKIP:-}" != app ]]; then
     step "install Editspace.app"
     swap_app packages/es-desktop/release/mac-arm64/Editspace.app
@@ -318,7 +490,8 @@ PY
 case "${1:-}" in
   status) cmd_status ;;
   rollback) cmd_rollback ;;
+  codex) cmd_codex "${2:-}" ;;
   slow) cmd_slow ;;
-  -h|--help) sed -n '2,20p' "$0" ;;
+  -h|--help) sed -n '2,24p' "$0" ;;
   *) cmd_ship "${1:-}" ;;
 esac

@@ -531,6 +531,18 @@
         "ws": "8.21.0",
       },
     },
+    "packages/es-codex": {
+      "name": "@opencode-ai/es-codex",
+      "version": "0.1.0",
+      "bin": {
+        "es-codex": "./src/main.ts",
+      },
+      "devDependencies": {
+        "@opencode-ai/sdk": "workspace:*",
+        "@types/bun": "catalog:",
+        "@typescript/native-preview": "catalog:",
+      },
+    },
     "packages/es-desktop": {
       "name": "@opencode-ai/es-desktop",
       "version": "0.0.0",
@@ -2039,6 +2051,8 @@
     "@opencode-ai/es-android": ["@opencode-ai/es-android@workspace:packages/es-android"],
 
     "@opencode-ai/es-app": ["@opencode-ai/es-app@workspace:packages/es-app"],
+
+    "@opencode-ai/es-codex": ["@opencode-ai/es-codex@workspace:packages/es-codex"],
 
     "@opencode-ai/es-desktop": ["@opencode-ai/es-desktop@workspace:packages/es-desktop"],
 
