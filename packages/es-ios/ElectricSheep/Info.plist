@@ -40,6 +40,10 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_esheep._tcp</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Electric Sheep talks to your Mac on your home network, over a connection pinned to the Mac's own key.</string>
 	<key>UIBackgroundModes</key>

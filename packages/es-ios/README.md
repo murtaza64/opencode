@@ -57,3 +57,19 @@ One pairing and one host id, with two addresses. `ROUTES.md` has the design, the
 delays and the Cloudflare plan (not yet done). Tests run on loopback only:
 `sh test/route-journey.sh` runs the SheepKit route tests and the iPhone app over the pinned LAN
 front (`../es-android/src/lan-front.ts`) and a fake Cloudflare Access edge.
+
+## Pairing (no address to type)
+
+On the Mac run `sheep-pair`: it opens a 10-minute window (one 10-character code, 5 tries),
+shows a QR code and advertises the Mac over Bonjour (`_esheep._tcp`) until a phone pairs.
+
+- Scan the QR code with the iPhone Camera → Open in Sheep: it pairs with nothing typed (the
+  QR carries the Mac's key pin and the one-time code).
+- Or open Sheep → Nearby → the Mac → type the code. The key is learnt on first contact and the
+  code's proof is bound to it, so a relay with another key can't use the code.
+
+The pairing is the Mac's key plus its `.local` name, not an address: it keeps working on any
+network the iPhone and the Mac share. The LAN front (`../es-android/src/lan-front.ts`) listens on
+every LAN interface's private address; unpaired devices get only health and the pairing request,
+and the gateway's long-code pairing is not reachable from the LAN. On different networks (Mac at
+home, iPhone on cellular) nothing connects until a Cloudflare route exists (ROUTES.md).

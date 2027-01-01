@@ -1,3 +1,4 @@
+import UIKit
 import Foundation
 import Observation
 import SheepKit
@@ -134,28 +135,39 @@ final class Store {
     /// Pairs one host from its link (sheep://pair?host=…&lan=…&pin=…&cf=…): one pairing for both routes,
     /// keyed by the Cloudflare origin; the Access token is stored for that origin only (never sent on LAN).
     /// The host must say it is the host the link names (ES_HOST_ID), or nothing is kept.
-    func pair(link text: String, code: String, token: AccessToken?) async -> String? {
-        guard let link = PairingLink(text) else { return "That pairing link isn't valid. It needs a host id and an https or pinned LAN address." }
-        let origin = link.canonical
-        let theCode = code.isEmpty ? (link.code ?? "") : code
-        guard !theCode.isEmpty else { return "Enter the pairing code." }
-        if let token, let cf = link.routes.first(where: { $0.kind == .cloudflare }) { credentials.setToken(cf.origin, token) }
-        let gateway = Gateway(origin: origin, credentials: credentials, routes: link.routes)
+    /// This phone's id for pairing (stable; not secret).
+    var deviceID: String {
+        if let id = defaults.string(forKey: "device.id") { return id }
+        let id = UUID().uuidString; defaults.set(id, forKey: "device.id"); return id
+    }
+
+    /// Pairs with a Mac's LAN front by its one-time code (from sheep-pair on the Mac). From a QR code the
+    /// pin is known; from the Nearby list it is learnt on first contact and bound into the proof.
+    /// The pairing is the Mac's key plus its .local name, so it holds on any network the two share.
+    func pairLocal(lan: String, pin: String?, code: String, expectHost: String?, extra: [HostRoute] = []) async -> String? {
+        guard !LocalPairing.normalize(code).isEmpty else { return "Enter the code shown on the Mac." }
         do {
-            guard try await gateway.pair(code: theCode) else { return "That code was not accepted." }
-            let id = try await Api(gateway).host().verified
-            guard id == link.hostID else { credentials.forget(origin); return "This address answered as \"\(id ?? "unknown")\", not \"\(link.hostID)\". Nothing was kept." }
-        } catch GatewayError.accessRequired {
-            return "Cloudflare Access refused. Add the service token (client ID and secret) and pair again."
-        } catch GatewayError.untrustedKey {
-            return "The home address answered with a different key than the link's. Nothing was sent to it."
-        } catch { return (error as? GatewayError)?.errorDescription ?? error.localizedDescription }
-        defaults.set(try? JSONEncoder().encode(link.routes), forKey: "routes:\(origin)")
-        apis[origin] = nil
-        if !origins.contains(origin) { origins.append(origin); hosts[origin] = HostData(origin: origin, fleet: FleetHost(origin: origin)) }
-        if origins.count == 1 { defaults.set(origin, forKey: "home") }
-        connect()
-        return nil
+            let r = try await LocalPairing.pair(lan: lan, pin: pin, code: code, expectHost: expectHost, device: deviceID, name: UIDevice.current.name, credentials: credentials)
+            var routes = [r.route] + extra
+            let origin = (extra.first { $0.kind == .cloudflare } ?? r.route).origin
+            if origin != r.route.origin { credentials.setCookies(origin, credentials.cookies(r.route.origin)); credentials.forget(r.route.origin) }
+            routes = routes.filter { $0.kind != .direct }
+            defaults.set(try? JSONEncoder().encode(routes), forKey: "routes:\(origin)")
+            apis[origin] = nil
+            if !origins.contains(origin) { origins.append(origin); hosts[origin] = HostData(origin: origin, fleet: FleetHost(origin: origin)) }
+            if origins.count == 1 { defaults.set(origin, forKey: "home") }
+            pendingLink = nil
+            connect()
+            return nil
+        } catch { return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription }
+    }
+
+    /// A sheep://pair link: host id, LAN address, key pin and (from sheep-pair) the one-time code.
+    func pair(link text: String, code: String, token: AccessToken?) async -> String? {
+        guard let link = PairingLink(text) else { return "That pairing link isn't valid." }
+        if let token, let cf = link.routes.first(where: { $0.kind == .cloudflare }) { credentials.setToken(cf.origin, token) }
+        guard let lan = link.routes.first(where: { $0.kind == .lan }) else { return "That link has no local address." }
+        return await pairLocal(lan: lan.origin, pin: lan.pin, code: code.isEmpty ? (link.code ?? "") : code, expectHost: link.hostID, extra: link.routes.filter { $0.kind == .cloudflare })
     }
 
     func pair(origin raw: String, code: String, token: AccessToken?) async -> String? {

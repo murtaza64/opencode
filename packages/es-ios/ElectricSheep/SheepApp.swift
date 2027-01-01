@@ -86,6 +86,9 @@ struct RootView: View {
                     .tabItem { Label("PRs", systemImage: "arrow.triangle.pull") }.tag(Tab.prs)
             }
             .onChange(of: store.openRecordKey) { _, key in if key != nil { tab = .decisions } }
+            .sheet(isPresented: Binding(get: { store.pendingLink != nil }, set: { if !$0 { store.pendingLink = nil } })) {
+                NavigationStack { ConnectView(store: store, adding: true) }
+            }
         }
     }
 }
@@ -111,46 +114,81 @@ struct ConnectView: View {
     let store: Store
     let adding: Bool
     @Environment(\.dismiss) private var dismiss
+    @State private var nearby: [NearbyMac] = []
+    @State private var denied = false
+    @State private var picked: NearbyMac?
+    @State private var pairCode = ""
     @State private var origin = ""
     @State private var code = ""
     @State private var clientID = ""
     @State private var secret = ""
-    @State private var showAccess = false
+    @State private var showOther = false
     @State private var busy = false
     @State private var error: String?
+    @State private var browser = NearbyBrowser()
+
+    private func run(_ work: @escaping () async -> String?) {
+        busy = true; error = nil
+        Task {
+            error = await work()
+            busy = false
+            if error == nil && adding { dismiss() }
+        }
+    }
+    private func takeLink(_ link: String?) {
+        guard let link, let parsed = PairingLink(link) else { return }
+        if parsed.code != nil { run { await store.pair(link: link, code: "", token: nil) } }
+        else { origin = link; showOther = true }
+    }
 
     var body: some View {
         Form {
             Section {
-                Text("Pair this phone with an Electric Sheep host. Run the gateway on the host and read the pairing code from its owner-only state file.").font(.footnote).foregroundStyle(.secondary)
+                Text("On the Mac, run **sheep-pair**. Scan the QR code it shows with the Camera, or pick the Mac below and type its code.").font(.footnote).foregroundStyle(.secondary)
             }
-            Section("Host") {
-                TextField("sheep://pair… or http://100.64.0.2:47120", text: $origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("origin")
-                TextField("Pairing code", text: $code).textInputAutocapitalization(.characters).autocorrectionDisabled().accessibilityIdentifier("code")
+            if busy, let link = store.pendingLink, let parsed = PairingLink(link) {
+                Section { HStack { ProgressView(); Text("Pairing with \(parsed.hostID)…") } }
             }
-            Section {
-                DisclosureGroup("Cloudflare Access service token", isExpanded: $showAccess) {
-                    TextField("Client ID", text: $clientID).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("Client secret", text: $secret)
+            Section("Nearby") {
+                if denied {
+                    Text("Sheep can't look on this network. Turn on Settings › Privacy & Security › Local Network › Sheep.").foregroundStyle(Ink.amber)
+                } else if nearby.isEmpty {
+                    HStack { ProgressView(); Text("Looking for a Mac running sheep-pair…").foregroundStyle(.secondary) }
                 }
-            } footer: { Text("Only for a host behind Access. Stored in this iPhone's Keychain and sent only to the Cloudflare address, never on the home network and never to the watch.") }
+                ForEach(nearby) { mac in
+                    Button { picked = mac; pairCode = ""; error = nil } label: {
+                        HStack { Label(mac.label, systemImage: "desktopcomputer"); Spacer(); if picked == mac { Image(systemName: "checkmark") } }
+                    }
+                    .accessibilityIdentifier("nearby-\(mac.host)")
+                }
+                if let mac = picked {
+                    TextField("Code shown on \(mac.label)", text: $pairCode).textInputAutocapitalization(.characters).autocorrectionDisabled().font(.body.monospaced()).accessibilityIdentifier("pair-code")
+                    Button(busy ? "Pairing…" : "Pair with \(mac.label)") { run { await store.pairLocal(lan: mac.lan, pin: nil, code: pairCode, expectHost: mac.host) } }
+                        .disabled(busy || LocalPairing.normalize(pairCode).count < 10).accessibilityIdentifier("pair-nearby")
+                }
+            }
             if let error { Section { Text(error).foregroundStyle(Ink.red).accessibilityIdentifier("pair-error") } }
             Section {
-                Button(busy ? "Pairing…" : "Pair") {
-                    busy = true; error = nil
-                    Task {
+                DisclosureGroup("Other address", isExpanded: $showOther) {
+                    TextField("sheep://pair… or http://100.64.0.2:47120", text: $origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("origin")
+                    TextField("Pairing code", text: $code).textInputAutocapitalization(.characters).autocorrectionDisabled().accessibilityIdentifier("code")
+                    TextField("Cloudflare Access client ID", text: $clientID).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("Cloudflare Access client secret", text: $secret)
+                    Button(busy ? "Pairing…" : "Pair") {
                         let token = clientID.isEmpty || secret.isEmpty ? nil : AccessToken(clientID: clientID, secret: secret)
-                        error = await store.pair(origin: origin, code: code, token: token)
-                        busy = false
-                        if error == nil { store.pendingLink = nil }
-                        if error == nil && adding { dismiss() }
+                        run { await store.pair(origin: origin, code: code, token: token) }
                     }
+                    .disabled(busy || origin.isEmpty).accessibilityIdentifier("pair")
                 }
-                .disabled(busy || code.isEmpty).accessibilityIdentifier("pair")
-            }
+            } footer: { Text("For a tailnet or Cloudflare address. An Access token stays in this iPhone's Keychain and goes only to the Cloudflare address.") }
         }
         .navigationTitle(adding ? "Add a host" : "Electric Sheep")
-        .onAppear { if let l = store.pendingLink { origin = l } }
-        .onChange(of: store.pendingLink) { _, l in if let l { origin = l } }
+        .onAppear {
+            browser.start(onChange: { macs in Task { @MainActor in nearby = macs; if let p = picked, !macs.contains(p) { picked = macs.first { $0.host == p.host } } } },
+                          onDenied: { Task { @MainActor in denied = true } })
+            takeLink(store.pendingLink)
+        }
+        .onDisappear { browser.stop() }
+        .onChange(of: store.pendingLink) { _, l in takeLink(l) }
     }
 }

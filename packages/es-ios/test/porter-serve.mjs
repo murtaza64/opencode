@@ -12,7 +12,8 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import http from "node:http"
 import { createPorterFixture } from "./porter-fixture.mjs"
-import { createLanFront, ensureKey } from "../../es-android/src/lan-front.ts"
+import https from "node:https"
+import { createLanFront, ensureKey, PairingWindow, pairingRoutes } from "../../es-android/src/lan-front.ts"
 
 const here = fileURLToPath(new URL(".", import.meta.url))
 const out = process.env.ES_IOS_RUN ?? path.join(here, "../build/run")
@@ -61,7 +62,10 @@ const note = (where, req) => seen[where].push({ method: req.method, path: req.ur
 // LAN front: its own key, pinned by the phone.
 const lanKeys = ensureKey(await mkdtemp(path.join(tmpdir(), "porter-lan-")), ["127.0.0.1"])
 let lanPort = await spare()
-const lanFront = () => createLanFront({ upstream: routed.origin, key: lanKeys.key, cert: lanKeys.cert, ownOrigins: () => [`https://127.0.0.1:${lanPort}`],
+// Pairing as on the Mac: a one-time code window; the gateway's long-code pairing is blocked.
+const pairing = new PairingWindow()
+const pairHandle = pairingRoutes({ window: pairing, pin: lanKeys.pin, lanOrigin: () => `https://127.0.0.1:${lanPort}`, upstream: routed.origin, gatewayCode: () => routed.code })
+const lanFront = () => createLanFront({ upstream: routed.origin, key: lanKeys.key, cert: lanKeys.cert, ownOrigins: () => [`https://127.0.0.1:${lanPort}`], handle: pairHandle,
   mode: (req) => (routes.lan.startsWith("drop") && !req.url.startsWith("/__es/health") ? routes.lan : "up"),
   onRequest: (req) => {
     note("lan", req)
@@ -79,7 +83,19 @@ const setLan = async (mode) => {
 }
 // Impostor: same address shape, another key (someone else's network answering the LAN name).
 const impostorKeys = ensureKey(await mkdtemp(path.join(tmpdir(), "porter-impostor-")), ["127.0.0.1"])
-const impostor = createLanFront({ upstream: routed.origin, key: impostorKeys.key, cert: impostorKeys.cert, ownOrigins: () => [], onRequest: (req) => note("impostor", req) })
+// The impostor relays a pairing proof to the real front (a man in the middle with its own key).
+const relay = (req, res) => {
+  if (!req.url.startsWith("/__es/device-pair")) return false
+  const chunks = []
+  req.on("data", (c) => chunks.push(c))
+  req.on("end", () => {
+    const up = https.request({ host: "127.0.0.1", port: lanPort, method: "POST", path: "/__es/device-pair", headers: { "content-type": "application/json" }, rejectUnauthorized: false }, (answer) => { res.writeHead(answer.statusCode, answer.headers); answer.pipe(res) })
+    up.on("error", () => { res.writeHead(502); res.end() })
+    up.end(Buffer.concat(chunks))
+  })
+  return true
+}
+const impostor = createLanFront({ upstream: routed.origin, key: impostorKeys.key, cert: impostorKeys.cert, ownOrigins: () => [], onRequest: (req) => note("impostor", req), handle: relay })
 const impostorPort = await impostor.listen(0, "127.0.0.1")
 // Blackhole: accepts TCP and never answers (LAN address taken by a silent device, or Wi-Fi gone).
 const holes = new Set()
@@ -119,6 +135,8 @@ const ctl = http.createServer(async (req, res) => {
   if (req.method === "POST") {
     const b = JSON.parse(Buffer.concat(chunks).toString() || "{}")
     if (b.reset) { for (const k of Object.keys(seen)) seen[k] = []; routes.after = undefined }
+    if (b.openPairing) { const { code } = pairing.open(); res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify({ code })) }
+    if (b.closePairing) pairing.close()
     if (b.after !== undefined) routes.after = b.after
     if (b.cf) await setCf(b.cf)
     if (b.lan) await setLan(b.lan)
@@ -126,6 +144,9 @@ const ctl = http.createServer(async (req, res) => {
   res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ routes, seen }))
 })
 await new Promise((r) => ctl.listen(0, "127.0.0.1", r))
+// Bonjour, as the Mac does during a pairing window (the test front on loopback).
+const advert = spawn("/usr/bin/dns-sd", ["-R", "Electric Sheep on Ygnium (test)", "_esheep._tcp", "local", String(lanPort), "host=ygnium", "label=Ygnium (test)", `lan=https://127.0.0.1:${lanPort}`], { stdio: "ignore" })
+children.push(advert)
 const link = (lan, pin) => `sheep://pair?host=ygnium&lan=${encodeURIComponent(lan)}&pin=${encodeURIComponent(pin)}&cf=${encodeURIComponent(cfOrigin)}`
 const host = {
   id: "ygnium", code: routed.code, control: `http://127.0.0.1:${ctl.address().port}`, token: TOKEN, public: PUBLIC,

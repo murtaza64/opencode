@@ -35,7 +35,8 @@ final class RouteJourneyTests: XCTestCase {
     func launch(_ link: String, reset: Bool) -> XCUIApplication {
         let app = XCUIApplication()
         let h = host
-        app.launchArguments = (reset ? ["-sheep.reset", "YES"] : []) + ["-sheep.routeLog", dir.appendingPathComponent("route-attempts.log").path, "-sheep.link", link, "-sheep.code", h.code, "-sheep.clientID", h.token.id, "-sheep.secret", h.token.secret]
+        let code = (control(["openPairing": true])["code"] as? String) ?? ""
+        app.launchArguments = (reset ? ["-sheep.reset", "YES"] : []) + ["-sheep.routeLog", dir.appendingPathComponent("route-attempts.log").path, "-sheep.link", link, "-sheep.code", code, "-sheep.clientID", h.token.id, "-sheep.secret", h.token.secret]
         app.launch()
         return app
     }
@@ -48,7 +49,7 @@ final class RouteJourneyTests: XCTestCase {
         control(["reset": true, "lan": "up", "cf": "up"])
         // 1. Paired from the link over the pinned LAN front: ATS lets it through, the pin matches.
         var app = launch(host.link, reset: true)
-        XCTAssertTrue(waitSeen("lan") { ($0["path"] as? String) == "/__es/pair" }, "paired over LAN")
+        XCTAssertTrue(waitSeen("lan") { ($0["path"] as? String) == "/__es/device-pair" }, "paired over LAN")
         XCTAssertTrue(waitSeen("lan") { ($0["cookie"] as? Bool) == true }, "paired requests ride the LAN route")
         sleep(2)
         shot(app, "route-01-lan")

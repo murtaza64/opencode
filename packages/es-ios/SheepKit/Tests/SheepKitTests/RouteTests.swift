@@ -78,7 +78,12 @@ final class RouteTests: XCTestCase {
         // Pair over a route that works (the real pairing happens at home or over Cloudflare once).
         let pairer = Gateway(origin: host.cf, credentials: creds, routes: try XCTUnwrap(PairingLink(host.link)).routes.filter { pairOn == nil || $0.kind == pairOn })
         pairer.lanEligible = { true }
-        if token == nil || pairOn == .lan { let ok = try await pairer.pair(code: host.code); XCTAssertTrue(ok) }
+        if pairOn == .lan {
+            // On the LAN the front pairs by a one-time code (sheep-pair); the long code is refused there.
+            let code = try await post(host.control, ["openPairing": true])["code"].string ?? ""
+            let r = try await LocalPairing.pair(lan: host.lan, pin: host.pin, code: code, expectHost: "ygnium", device: "test-device-\(UUID().uuidString.prefix(8))", name: "test", credentials: creds)
+            creds.setCookies(host.cf, creds.cookies(r.route.origin))
+        } else if token == nil { let ok = try await pairer.pair(code: host.code); XCTAssertTrue(ok) }
         let g = Gateway(origin: host.cf, credentials: creds, routes: routes)
         g.lanEligible = { true }
         return g
@@ -249,4 +254,89 @@ final class Arrivals: @unchecked Sendable {
     private var t: [TimeInterval] = []
     func add() { lock.withLock { t.append(Date().timeIntervalSince1970) } }
     var times: [TimeInterval] { lock.withLock { t } }
+}
+
+/// Pairing over the LAN by sheep-pair's one-time code (QR or typed), against the real gateway behind
+/// the test LAN front (test/porter-serve.mjs).
+final class LocalPairingTests: XCTestCase {
+    struct Host: Decodable { let control, lan, pin, impostor: String }
+    struct Run: Decodable { let host: Host }
+    var host: Host!
+    override func setUp() async throws {
+        guard let dir = ProcessInfo.processInfo.environment["ES_PORTER_RUN"] else { throw XCTSkip("set ES_PORTER_RUN (test/porter-serve.mjs)") }
+        host = try JSONDecoder().decode(Run.self, from: Data(contentsOf: URL(fileURLWithPath: dir).appendingPathComponent("porter.json"))).host
+        try await post(["reset": true, "lan": "up", "cf": "up", "closePairing": true])
+    }
+    @discardableResult
+    func post(_ body: [String: Any]) async throws -> JSON {
+        var r = URLRequest(url: URL(string: host.control)!); r.httpMethod = "POST"; r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return try JSON.parse(try await URLSession.shared.data(for: r).0)
+    }
+    func open() async throws -> String { try await post(["openPairing": true])["code"].string ?? "" }
+    func pair(lan: String? = nil, pin: String?, code: String, creds: Credentials = MemoryCredentials()) async throws -> LocalPairingResult {
+        try await LocalPairing.pair(lan: lan ?? host.lan, pin: pin, code: code, expectHost: "ygnium", device: "test-device-0001", name: "test", credentials: creds)
+    }
+
+    func testQRCodePairsWithoutTypingAndWorks() async throws {
+        let code = try await open()
+        let creds = MemoryCredentials()
+        let r = try await pair(pin: host.pin, code: code, creds: creds)
+        XCTAssertEqual(r.host, "ygnium")
+        XCTAssertEqual(r.route.pin, host.pin)
+        let g = Gateway(origin: r.route.origin, credentials: creds, routes: [r.route]); g.lanEligible = { true }
+        let p = try await PorterRelay(api: Api(g)).pointer()
+        XCTAssertEqual(p.session, "ses_porter_fixture", "paired: the gateway behind answers")
+        do { _ = try await pair(pin: host.pin, code: code); XCTFail("code reused") } catch LocalPairingError.noWindow {}
+    }
+    func testTypedCodeLearnsTheKeyAndBindsIt() async throws {
+        let code = try await open()
+        let r = try await pair(pin: nil, code: code.lowercased().replacingOccurrences(of: "-", with: " "))
+        XCTAssertEqual(r.route.pin, host.pin, "the key learnt on first contact is the Mac's")
+    }
+    func testWrongCodeThenUsedUp() async throws {
+        let code = try await open()
+        for _ in 0..<5 { do { _ = try await pair(pin: host.pin, code: "AAAAA-AAAAA"); XCTFail() } catch LocalPairingError.wrongCode {} }
+        do { _ = try await pair(pin: host.pin, code: code); XCTFail("used-up code accepted") } catch LocalPairingError.noWindow {}
+    }
+    func testNoWindowOpen() async throws {
+        do { _ = try await pair(pin: host.pin, code: "ABCDE-FGHJK"); XCTFail() } catch LocalPairingError.noWindow(let m) { XCTAssertTrue(m.contains("sheep-pair"), m) }
+    }
+    func testRelayWithAnotherKeyCannotUseTheCode() async throws {
+        let code = try await open()
+        let creds = MemoryCredentials()
+        do { _ = try await pair(lan: host.impostor, pin: nil, code: code, creds: creds); XCTFail("relay paired") } catch LocalPairingError.wrongCode {}
+        XCTAssertTrue(creds.cookies(Origin.normalize(host.impostor)).isEmpty, "no cookie came back through the relay")
+        let r = try await pair(pin: host.pin, code: code)
+        XCTAssertEqual(r.host, "ygnium", "the real phone still pairs with the same window")
+    }
+    func testQRKeyRefusesAnImpostorBeforeSending() async throws {
+        let code = try await open()
+        do { _ = try await pair(lan: host.impostor, pin: host.pin, code: code); XCTFail() } catch LocalPairingError.failed(let m) { XCTAssertTrue(m.contains("different key"), m) }
+        let seen = try await post([:])["seen"]["impostor"].array
+        XCTAssertEqual(seen.count, 0, "TLS refused: nothing reached it")
+    }
+    func testLongCodePairingIsNotReachableOnTheLAN() async throws {
+        let route = HostRoute(kind: .lan, origin: host.lan, pin: host.pin)
+        let g = Gateway(origin: host.lan, credentials: MemoryCredentials(), routes: [route]); g.lanEligible = { true }
+        let (_, http) = try await g.send(try g.makeRequest("POST", "/__es/pair", body: Data("code=guess".utf8), contentType: "application/x-www-form-urlencoded"))
+        XCTAssertEqual(http.statusCode, 403)
+    }
+    func testFindsTheMacOverBonjour() async throws {
+        let label = "sheep-test-\(Int.random(in: 1000...9999))"
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/dns-sd")
+        p.arguments = ["-R", "Electric Sheep on \(label)", NearbyBrowser.service, "local", "47199", "host=\(label)", "label=\(label)", "lan=\(host.lan)"]
+        p.standardOutput = FileHandle.nullDevice
+        try p.run()
+        defer { p.terminate() }
+        let found = expectation(description: "found")
+        let browser = NearbyBrowser()
+        let once = NSLock(); var done = false
+        browser.start(onChange: { macs in
+            if let m = macs.first(where: { $0.host == label }) { once.withLock { if !done { done = true; XCTAssertEqual(m.lan, Origin.normalize(self.host.lan)); found.fulfill() } } }
+        })
+        await fulfillment(of: [found], timeout: 10)
+        browser.stop()
+    }
 }

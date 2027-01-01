@@ -122,3 +122,93 @@ describe("front on loopback", async () => {
     expect(res.chunks[0].at).toBeLessThan(250)
   })
 })
+
+describe("pairing window", () => {
+  const { PairingWindow, pairProof, normalizeCode, WINDOW_TRIES, listenAddresses } = require("./lan-front")
+  test("the right code, bound to the pin the phone saw, pairs once", () => {
+    const w = new PairingWindow()
+    const { code } = w.open()
+    expect(code).toMatch(/^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}$/)
+    expect(w.check(pairProof(code.toLowerCase().replace("-", " "), "PIN", "device-123"), "PIN", "device-123")).toBe("ok")
+    expect(w.check(pairProof(code, "PIN", "device-123"), "PIN", "device-123")).toBe("closed")
+  })
+  test("a relay with another certificate fails: the proof is bound to the pin", () => {
+    const w = new PairingWindow()
+    const { code } = w.open()
+    expect(w.check(pairProof(code, "RELAY-PIN", "device-123"), "REAL-PIN", "device-123")).toBe("wrong")
+  })
+  test(`${WINDOW_TRIES} wrong tries use the code up`, () => {
+    const w = new PairingWindow()
+    const { code } = w.open()
+    for (let i = 0; i < WINDOW_TRIES; i++) expect(w.check("nope", "PIN", "device-123")).toBe("wrong")
+    expect(w.check(pairProof(code, "PIN", "device-123"), "PIN", "device-123")).toBe("closed")
+  })
+  test("the window expires after 10 minutes", () => {
+    let t = 0
+    const w = new PairingWindow(() => t)
+    const { code } = w.open()
+    t = 10 * 60_000 + 1
+    expect(w.check(pairProof(code, "PIN", "device-123"), "PIN", "device-123")).toBe("closed")
+  })
+  test("normalizes typed codes", () => expect(normalizeCode(" abcde-fg2h3 ")).toBe("ABCDEFG2H3"))
+  test("listens on every LAN interface's private address, or only home with --home-router", () => {
+    const lans = [
+      { iface: "en0", interfaceAddress: "192.168.1.40", routerMacs: ["00:1d:aa:e2:ff:88"] },
+      { iface: "en7", interfaceAddress: "10.0.0.9", routerMacs: ["00:00:00:00:00:01"] },
+      { iface: "en8", interfaceAddress: "81.2.69.160", routerMacs: [] },
+    ]
+    expect(listenAddresses(undefined, lans)).toEqual(["10.0.0.9", "192.168.1.40"])
+    expect(listenAddresses("00:1d:aa:e2:ff:88", lans)).toEqual(["192.168.1.40"])
+  })
+})
+
+describe("device pairing through the front", async () => {
+  const { PairingWindow, pairProof, pairingRoutes } = require("./lan-front")
+  const state = mkdtempSync(path.join(tmpdir(), "lan-front-pair-"))
+  const keys = ensureKey(state, ["127.0.0.1"])
+  const gatewayPairs: string[] = []
+  const gateway = http.createServer((req, res) => {
+    let body = ""
+    req.on("data", (c) => (body += c))
+    req.on("end", () => {
+      if (req.url === "/__es/pair") { gatewayPairs.push(body); res.writeHead(303, { location: "/", "set-cookie": "es_remote=nonce.mac; Path=/; HttpOnly; SameSite=Strict" }); return res.end() }
+      if (req.url === "/__es/host") { res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify({ id: "ygnium", label: "Ygnium" })) }
+      res.writeHead(req.headers.cookie?.includes("es_remote=") ? 200 : 401); res.end(req.headers.cookie ? "paired" : "Pairing required")
+    })
+  })
+  await new Promise<void>((r) => gateway.listen(0, "127.0.0.1", () => r()))
+  const upstream = `http://127.0.0.1:${(gateway.address() as { port: number }).port}`
+  const window = new PairingWindow()
+  const front = createLanFront({ upstream, key: keys.key, cert: keys.cert, ownOrigins: () => [], handle: pairingRoutes({ window, pin: keys.pin, lanOrigin: () => "https://ygnium.local:47143", upstream, gatewayCode: () => "LONG-GATEWAY-CODE\n" }) })
+  const port = await front.listen(0, "127.0.0.1")
+  afterAll(async () => { await front.close(); gateway.close() })
+  const call = (method: string, p: string, body?: string, headers: Record<string, string> = {}) => new Promise<{ status: number; headers: http.IncomingHttpHeaders; text: string }>((resolve, reject) => {
+    const r = https.request({ host: "127.0.0.1", port, method, path: p, headers: { "content-type": "application/json", ...headers }, rejectUnauthorized: false }, (res) => {
+      let text = ""; res.on("data", (c) => (text += c)); res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, text }))
+    })
+    r.on("error", reject); r.end(body)
+  })
+  test("no window: 409, nothing reaches the gateway", async () => {
+    const r = await call("POST", "/__es/device-pair", JSON.stringify({ device: "device-123", proof: "x" }))
+    expect(r.status).toBe(409)
+    expect(gatewayPairs.length).toBe(0)
+  })
+  test("the gateway's long-code pairing is not reachable from the LAN", async () => {
+    expect((await call("POST", "/__es/pair", "code=guess", { "content-type": "application/x-www-form-urlencoded" })).status).toBe(403)
+    expect(gatewayPairs.length).toBe(0)
+  })
+  test("unpaired requests are refused by the gateway behind", async () => {
+    expect((await call("GET", "/es/api/state")).status).toBe(401)
+  })
+  test("wrong code: 401; right code: the gateway cookie, the host id and the pin", async () => {
+    const { code } = window.open()
+    expect((await call("POST", "/__es/device-pair", JSON.stringify({ device: "device-123", proof: pairProof("AAAAA-AAAAA", keys.pin, "device-123") }))).status).toBe(401)
+    const r = await call("POST", "/__es/device-pair", JSON.stringify({ device: "device-123", name: "iPhone", proof: pairProof(code, keys.pin, "device-123") }))
+    expect(r.status).toBe(200)
+    expect(JSON.parse(r.text)).toEqual({ host: "ygnium", label: "Ygnium", lan: "https://ygnium.local:47143", pin: keys.pin })
+    expect(r.headers["set-cookie"]?.[0]).toContain("es_remote=nonce.mac")
+    expect(gatewayPairs).toEqual(["code=LONG-GATEWAY-CODE"])
+    expect((await call("GET", "/es/api/state", undefined, { cookie: "es_remote=nonce.mac" })).status).toBe(200)
+    expect((await call("POST", "/__es/device-pair", JSON.stringify({ device: "device-999", proof: pairProof(code, keys.pin, "device-999") }))).status).toBe(409)
+  })
+})

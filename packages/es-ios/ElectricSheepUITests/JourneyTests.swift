@@ -73,8 +73,11 @@ final class JourneyTests: XCTestCase {
         app.tabBars.buttons["Work"].tap()
         app.descendants(matching: .any)["link"].firstMatch.tap()
         app.descendants(matching: .any)["add-host"].tap()
+        let other = app.buttons["Other address"]
+        XCTAssert(other.waitForExistence(timeout: 10), "connect screen")
+        other.tap()
         let origin = app.textFields["origin"]
-        XCTAssert(origin.waitForExistence(timeout: 10), "connect screen")
+        XCTAssert(origin.waitForExistence(timeout: 10), "manual address")
         origin.tap(); origin.typeText(e.miniOrigin)
         XCTAssertEqual(origin.value as? String, e.miniOrigin, "origin typed as given")
         let code = app.descendants(matching: .any)["code"].firstMatch

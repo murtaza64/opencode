@@ -1,15 +1,22 @@
 // LAN front for the paired-phone gateway: the gateway itself stays on loopback (pairing.ts refuses
 // LAN binds and that stays true); this small TLS server, with its own key, forwards to it.
 //
-//   phone ──https (pinned self-signed cert)──▶ lan-front (home Wi-Fi address only)
+//   phone ──https (pinned self-signed cert)──▶ lan-front (the Mac's LAN address, any network)
 //         ──http──▶ gateway on 127.0.0.1 (pairing cookie, Host/Origin rules unchanged)
 //
 // - The key is generated once (EC P-256, /usr/bin/openssl), kept 0600 in --state, and its
 //   certificate's SHA-256 is the pin the phone stores at pairing. A front with another key is
 //   refused by the phone during the TLS handshake, before any cookie or token is sent.
-// - It listens only while the Mac is on the home network: the default router's MAC must equal the
-//   one recorded at setup (--home-router). Elsewhere it closes. --listen 127.0.0.1 overrides that
-//   (tests, and a manual check), and refuses anything but loopback or a private IPv4.
+// - It listens on every LAN interface's private IPv4 (never a VPN, never a public or wildcard
+//   address), re-checked every 10 s, so a paired phone finds it at <name>.local on whatever network
+//   the two share. --home-router limits it to one router's network again; --listen 127.0.0.1 is for
+//   tests. Unpaired devices get /__es/health and /__es/device-pair, nothing else (the gateway's own
+//   long-code /__es/pair is not reachable from the LAN).
+// - Pairing (sheep-pair): a window of 10 min with a one-time 10-character code and 5 tries, opened
+//   from this Mac only (loopback admin port + owner-only token). While it is open the Mac
+//   advertises _esheep._tcp over Bonjour (dns-sd). The phone proves the code bound to the
+//   certificate it saw: HMAC(code, "sheep-pair-1|<pin>|<device>"), so a relay with another key
+//   fails. On success the front pairs with the gateway itself and hands the phone its cookie.
 // - Host is rewritten to the gateway's own host. Origin is rewritten only when it is one of this
 //   front's own origins; any other Origin passes through untouched, so the gateway refuses it.
 // - Hop-by-hop, X-Forwarded-*, Forwarded, Tailscale and Cloudflare Access headers are dropped: the
@@ -20,9 +27,10 @@
 // Usage: bun src/lan-front.ts --upstream http://127.0.0.1:47120 --state ~/.local/state/editspace/lan-front
 //          [--port 47143] [--home-router aa:bb:cc:dd:ee:ff] [--listen 127.0.0.1] [--name ygnium.local]
 // Prints one JSON line: { pin, port, listening, origins }.
-import { execFileSync } from "node:child_process"
-import { createHash, X509Certificate } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, chmodSync } from "node:fs"
+//   bun src/lan-front.ts --open-pairing   asks the running front for a window; prints { code, link, expires }
+import { execFileSync, spawn, type ChildProcess } from "node:child_process"
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual, X509Certificate } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, chmodSync, writeFileSync } from "node:fs"
 import http, { type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http"
 import https from "node:https"
 import type { Socket } from "node:net"
@@ -163,11 +171,12 @@ export function ensureKey(state: string, names: string[]) {
 /** Test hook: what to do with a request instead of an ordinary forward. */
 export type Mode = "up" | "drop-before-forward" | "drop-after-forward"
 
-export function createLanFront(options: { upstream: string; key: string; cert: string; ownOrigins: () => string[]; mode?: (req: IncomingMessage) => Mode; onRequest?: (req: IncomingMessage) => void }) {
+export function createLanFront(options: { upstream: string; key: string; cert: string; ownOrigins: () => string[]; mode?: (req: IncomingMessage) => Mode; onRequest?: (req: IncomingMessage) => void; handle?: (req: IncomingMessage, res: ServerResponse) => boolean }) {
   const upstream = new URL(options.upstream)
   const sockets = new Set<Socket>()
   const server = https.createServer({ key: options.key, cert: options.cert }, (req: IncomingMessage, res: ServerResponse) => {
     options.onRequest?.(req)
+    if (options.handle?.(req, res)) return
     const mode = options.mode?.(req) ?? "up"
     if (mode === "drop-before-forward") {
       // Read the whole request, then lose the connection: the gateway never saw it.
@@ -216,6 +225,118 @@ export function createLanFront(options: { upstream: string; key: string; cert: s
   }
 }
 
+
+// ---- pairing ----
+
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // no 0/O/1/I
+export const normalizeCode = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "")
+export function newPairCode() {
+  const raw = Array.from({ length: 10 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("")
+  return `${raw.slice(0, 5)}-${raw.slice(5)}`
+}
+/** What the phone sends: the code, bound to the certificate it saw and to its device id. */
+export function pairProof(code: string, pin: string, device: string) {
+  return createHmac("sha256", normalizeCode(code)).update(`sheep-pair-1|${pin}|${device}`).digest("base64")
+}
+
+export const WINDOW_MS = 10 * 60_000
+export const WINDOW_TRIES = 5
+
+/** One pairing window at a time: a one-time code, a deadline and a try budget. */
+export class PairingWindow {
+  private code: string | null = null
+  private until = 0
+  private tries = 0
+  private now: () => number
+  constructor(now: () => number = Date.now) { this.now = now }
+  open() {
+    this.code = newPairCode()
+    this.until = this.now() + WINDOW_MS
+    this.tries = WINDOW_TRIES
+    return { code: this.code, expires: this.until }
+  }
+  get isOpen() { return !!this.code && this.now() < this.until && this.tries > 0 }
+  close() { this.code = null }
+  /** "ok" (and the window closes: one device per code), "closed", or "wrong" (a try spent). */
+  check(proof: string, pin: string, device: string): "ok" | "closed" | "wrong" {
+    if (!this.isOpen || !this.code) { this.close(); return "closed" }
+    const want = Buffer.from(pairProof(this.code, pin, device))
+    const got = Buffer.from(proof)
+    if (got.length === want.length && timingSafeEqual(got, want)) { this.close(); return "ok" }
+    this.tries -= 1
+    if (this.tries <= 0) this.close()
+    return "wrong"
+  }
+}
+
+const readBody = (req: IncomingMessage, limit = 4096) => new Promise<string>((resolve, reject) => {
+  let body = ""
+  req.on("data", (c) => { body += c; if (body.length > limit) { reject(new Error("too large")); req.destroy() } })
+  req.on("end", () => resolve(body))
+  req.on("error", reject)
+})
+const send = (res: ServerResponse, status: number, value: unknown, headers: Record<string, string | string[]> = {}) => {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers })
+  res.end(JSON.stringify(value))
+}
+
+/** Pairs with the loopback gateway using its long code (owner-only file) and returns its cookie pair. */
+export async function gatewayCookie(upstream: string, code: string) {
+  const res = await fetch(`${upstream}/__es/pair`, { method: "POST", redirect: "manual", headers: { origin: upstream, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ code: code.trim() }) })
+  const cookie = (res.headers.getSetCookie?.() ?? [res.headers.get("set-cookie") ?? ""]).map((c) => /^(es_remote=[^;]+)/.exec(c)?.[1]).find(Boolean)
+  if (res.status !== 303 || !cookie) throw new Error(`gateway pairing answered ${res.status}`)
+  const host = await fetch(`${upstream}/__es/host`, { headers: { cookie } }).then((r) => r.json()).catch(() => ({}))
+  return { cookie, host: host as { id?: string; label?: string } }
+}
+
+/** The front's own routes: device pairing, and no long-code pairing from the LAN. */
+export function pairingRoutes(options: { window: PairingWindow; pin: string; lanOrigin: () => string; upstream: string; gatewayCode: () => string; onPaired?: (device: string, name: string) => void }) {
+  return (req: IncomingMessage, res: ServerResponse) => {
+    const p = (req.url ?? "").split("?")[0]
+    if (p === "/__es/pair" || p.startsWith("/__es/bridge/")) {
+      send(res, 403, { error: "Pair with sheep-pair on this Mac." })
+      return true
+    }
+    if (p !== "/__es/device-pair") return false
+    if (req.method !== "POST") { send(res, 405, { error: "POST" }); return true }
+    void (async () => {
+      let body: { device?: string; name?: string; proof?: string }
+      try { body = JSON.parse(await readBody(req)) } catch { return send(res, 400, { error: "bad request" }) }
+      const device = String(body.device ?? "")
+      if (!/^[A-Za-z0-9-]{8,64}$/.test(device) || typeof body.proof !== "string") return send(res, 400, { error: "bad request" })
+      const verdict = options.window.check(body.proof, options.pin, device)
+      if (verdict === "closed") return send(res, 409, { error: "No pairing window is open on this Mac. Run sheep-pair there." })
+      if (verdict === "wrong") return send(res, 401, { error: options.window.isOpen ? "That code doesn't match." : "That code doesn't match, and it is used up. Run sheep-pair again." })
+      try {
+        const { cookie, host } = await gatewayCookie(options.upstream, options.gatewayCode())
+        options.onPaired?.(device, String(body.name ?? "").slice(0, 60))
+        send(res, 200, { host: host.id, label: host.label, lan: options.lanOrigin(), pin: options.pin }, { "set-cookie": `${cookie}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000` })
+      } catch (e) {
+        send(res, 502, { error: `The Mac's gateway didn't pair: ${String(e)}` })
+      }
+    })()
+    return true
+  }
+}
+
+/** Bonjour advertisement while a window is open (macOS dns-sd, built in). */
+export function advertise(input: { name: string; port: number; txt: Record<string, string> }): ChildProcess | null {
+  try {
+    const args = ["-R", input.name, "_esheep._tcp", "local", String(input.port), ...Object.entries(input.txt).map(([k, v]) => `${k}=${v}`)]
+    const child = spawn("/usr/bin/dns-sd", args, { stdio: "ignore" })
+    child.on("error", () => {})
+    return child
+  } catch {
+    return null
+  }
+}
+
+/** Private LAN addresses to listen on: every LAN interface, or only the home router's network. */
+export function listenAddresses(homeRouter: string | undefined, lans = lanInterfaces()) {
+  if (homeRouter) { const one = homeAddress(homeRouter, lans); return one ? [one] : [] }
+  return [...new Set(lans.map((l) => l.interfaceAddress).filter(allowedListen))].sort()
+}
+
 function arg(name: string) {
   const i = process.argv.indexOf(`--${name}`)
   return i > 0 ? process.argv[i + 1] : undefined
@@ -226,27 +347,56 @@ async function main() {
   const upstream = arg("upstream") ?? "http://127.0.0.1:47120"
   const state = arg("state") ?? path.join(process.env.HOME ?? "", ".local/state/editspace/lan-front")
   const port = Number(arg("port") ?? 47143)
+  const adminPort = Number(arg("admin-port") ?? 47144)
+  const adminTokenFile = path.join(state, "admin-token")
+  if (process.argv.includes("--open-pairing")) {
+    const token = readFileSync(adminTokenFile, "utf8").trim()
+    const res = await fetch(`http://127.0.0.1:${adminPort}/pair`, { method: "POST", headers: { "x-sheep-admin": token } })
+    if (!res.ok) throw new Error(`the LAN front answered ${res.status}: ${await res.text()}`)
+    return console.log(await res.text())
+  }
   const explicit = arg("listen")
   const homeRouter = arg("home-router")
+  const codeFile = arg("code-file") ?? path.join(process.env.XDG_STATE_HOME ?? path.join(process.env.HOME ?? "", ".local/state"), "editspace/remote-pairing-code")
   const name = arg("name") ?? `${hostname().replace(/\.local$/, "")}.local`
+  const hostID = arg("host-id") ?? process.env.ES_HOST_ID ?? name.replace(/\.local$/, "")
+  const label = arg("label") ?? process.env.ES_HOST_LABEL ?? hostID
   if (!/^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(upstream.replace(/\/+$/, ""))) throw new Error("--upstream must be the gateway's loopback origin")
   const keys = ensureKey(state, [name, "127.0.0.1"])
-  let bound: string | null = null
-  const front = createLanFront({ upstream, key: keys.key, cert: keys.cert, ownOrigins: () => (bound ? [`https://${name}:${port}`, `https://${bound}:${port}`] : []) })
-  const report = () => console.log(JSON.stringify({ pin: keys.pin, port, listening: bound, origins: front ? (bound ? [`https://${name}:${port}`, `https://${bound}:${port}`] : []) : [] }))
+  if (!existsSync(adminTokenFile)) writeFileSync(adminTokenFile, randomBytes(24).toString("base64url") + "\n", { mode: 0o600 })
+  const adminToken = readFileSync(adminTokenFile, "utf8").trim()
+  const lanOrigin = `https://${name}:${port}`
+  const window = new PairingWindow()
+  let advert: ChildProcess | null = null
+  let advertTimer: ReturnType<typeof setTimeout> | undefined
+  const stopAdvert = () => { advert?.kill(); advert = null; if (advertTimer) clearTimeout(advertTimer) }
+  const bound = new Map<string, ReturnType<typeof createLanFront>>()
+  const ownOrigins = () => [lanOrigin, ...[...bound.keys()].map((a) => `https://${a}:${port}`)]
+  const handle = pairingRoutes({ window, pin: keys.pin, lanOrigin: () => lanOrigin, upstream, gatewayCode: () => readFileSync(codeFile, "utf8"),
+    onPaired: (device, who) => { stopAdvert(); console.log(JSON.stringify({ paired: device, name: who, at: new Date().toISOString() })) } })
+  const report = () => console.log(JSON.stringify({ pin: keys.pin, port, listening: [...bound.keys()], origins: ownOrigins() }))
   const check = async () => {
-    const want = explicit ? decideBind({ explicit }) : homeAddress(homeRouter)
-    if (want === bound) return
-    if (bound) await front.close()
-    bound = null
-    if (want) {
-      await front.listen(port, want)
-      bound = want
+    const want = explicit ? [decideBind({ explicit })].filter((a): a is string => !!a) : listenAddresses(homeRouter)
+    let changed = false
+    for (const [address, front] of bound) if (!want.includes(address)) { await front.close(); bound.delete(address); changed = true }
+    for (const address of want) if (!bound.has(address)) {
+      const front = createLanFront({ upstream, key: keys.key, cert: keys.cert, ownOrigins, handle })
+      try { await front.listen(port, address); bound.set(address, front); changed = true } catch (e) { console.error(`listen ${address}: ${String(e)}`) }
     }
-    report()
+    if (changed) report()
   }
+  // Loopback admin: opens a pairing window. The owner-only token keeps web pages and other users out.
+  http.createServer(async (req, res) => {
+    if (req.method !== "POST" || req.url !== "/pair" || req.headers["x-sheep-admin"] !== adminToken) return send(res, 403, { error: "forbidden" })
+    const opened = window.open()
+    stopAdvert()
+    advert = advertise({ name: `Electric Sheep on ${label}`, port, txt: { host: hostID, label, lan: lanOrigin } })
+    advertTimer = setTimeout(stopAdvert, WINDOW_MS)
+    const link = `sheep://pair?host=${encodeURIComponent(hostID)}&lan=${encodeURIComponent(lanOrigin)}&pin=${encodeURIComponent(keys.pin)}&code=${encodeURIComponent(opened.code)}`
+    send(res, 200, { code: opened.code, link, expires: new Date(opened.expires).toISOString(), listening: [...bound.keys()] })
+  }).listen(adminPort, "127.0.0.1")
   await check()
-  if (!bound) report()
+  if (bound.size === 0) report()
   if (!explicit) setInterval(() => void check().catch((e) => console.error(String(e))), 10_000)
 }
 
