@@ -60,7 +60,7 @@ let ticker: ReturnType<typeof setInterval> | undefined
 try {
   await page.goto(`${gateway.origin}/`, { timeout: 300_000 })
   await page.fill("input[name=code]", code)
-  await Promise.all([page.waitForNavigation({ timeout: 120_000 }), page.locator("form").evaluate((form) => (form as HTMLFormElement).submit())])
+  await Promise.all([page.waitForNavigation({ timeout: 120_000 }), page.locator("form").evaluate((form: HTMLFormElement) => form.submit())])
   await page.goto(`${gateway.origin}/session/ses_a?directory=${encodeURIComponent(directory)}`, { timeout: 300_000 })
   await page.waitForTimeout(5000)
   console.log(JSON.stringify({ loaded: page.url(), title: await page.title(), sidebar: await page.locator(".nav-item").count(), calls: fixture.calls.length }))
@@ -88,7 +88,7 @@ try {
   }), SECONDS)
   clearInterval(ticker)
   check("backend 502", await phase("backend 502", async () => {
-    await page.route("**/es/api/**", (route) => route.request().url().includes("/events") ? route.continue() : route.fulfill({ status: 502, body: "{}" }))
+    await page.route("**/es/api/**", (route: { request(): { url(): string }; continue(): Promise<void>; fulfill(response: { status: number; body: string }): Promise<void> }) => route.request().url().includes("/events") ? route.continue() : route.fulfill({ status: 502, body: "{}" }))
   }), SECONDS)
   await page.unroute("**/es/api/**")
   check("hidden", await phase("hidden", async () => {
