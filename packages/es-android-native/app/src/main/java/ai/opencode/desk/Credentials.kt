@@ -1,6 +1,7 @@
 package ai.opencode.desk
 
 import ai.opencode.desk.net.AccessToken
+import ai.opencode.desk.net.KeyPin
 
 // Credentials scoped to one exact origin (scheme://host:port). The phone may be paired to
 // several hosts (laptop over USB, Excalibur over Cloudflare Access, Mini over Tailscale);
@@ -42,6 +43,13 @@ class Credentials(private val plain: KeyValue, private val secret: KeyValue) {
         secret.put("access:${key(origin)}:secret", token?.secret)
     }
 
+    // ---- LAN key pins ----
+    // A host paired over the local network is trusted by its front's key alone (net/LanTrust.kt).
+    // Pins aren't secret; they're kept per host:port so the TLS layer can look them up.
+    fun pinAt(hostPort: String): String? = plain.get("lanpin:${hostPort.lowercase()}")
+    fun pin(origin: String): String? = KeyPin.hostPort(origin)?.let { pinAt(it) }
+    fun savePin(origin: String, pin: String?) { KeyPin.hostPort(origin)?.let { plain.put("lanpin:$it", pin) } }
+
     // ---- saved origins (the picker) ----
     // An origin is "saved" once it has a pairing cookie; the list is kept so a picker can
     // switch without a code. Order = most recently used first.
@@ -59,6 +67,7 @@ class Credentials(private val plain: KeyValue, private val secret: KeyValue) {
         val o = key(origin)
         plain.keys().filter { it.startsWith("cookie:$o:") }.forEach { plain.put(it, null) }
         saveToken(origin, null)
+        savePin(origin, null)
         plain.put("origins", saved().filter { it != o }.joinToString("\n").ifBlank { null })
     }
 

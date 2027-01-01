@@ -47,7 +47,7 @@ are what Android users already know.
 
 | Screen | What it is |
 |---|---|
-| Connect | Gateway URL + pairing code. Stores the `es_remote` cookie in app-private prefs. |
+| Connect | **On this Wi-Fi:** run `sheep-pair` on the Mac, then scan its QR code with the Camera (`sheep://pair` opens the app) or pick the Mac under Nearby and type the short code. Same protocol as the iPhone: the LAN front's key is pinned (`net/LanTrust.kt`), the code never leaves the phone (an HMAC proof bound to that key goes instead), and the host stays `https://<mac>.local:47143`, so the pairing follows the Mac onto any shared Wi-Fi. **Or by address:** gateway URL + long pairing code, as before. Stores the `es_remote` cookie in app-private prefs. |
 | Desk (home) | Pulse line (working / need you / blocked / projects reachable), project filter chips (persisted), **Needs you** top 3, **Working now**, **Recently active**, **Decided**, docked composer. |
 | Decision sheet | Kind chip, title, context (collapses past 5 lines), options as tall selectable rows with the recommendation marked, optional note, **Send to agent** (= `answer`), and under *More*: **Record only** (= `choose`), **Snooze 1h**, **Resolve**. Closed records show the outcome and delivery state. |
 | Needs you | Open / Snoozed / History segments; unreachable projects called out. |

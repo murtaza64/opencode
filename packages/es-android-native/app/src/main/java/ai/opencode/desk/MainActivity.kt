@@ -48,6 +48,11 @@ class MainActivity : ComponentActivity() {
 
     // Notification tap: ids + revision only; the record itself is refetched over the pairing.
     private fun handleDeepLink(intent: Intent?) {
+        // sheep-pair's QR code, scanned with the Camera: pair with that Mac, no address to type.
+        if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme == "sheep") {
+            DeskApp.store(this).pendingLink = intent.data.toString()
+            return
+        }
         if (intent?.action != Notifier.ACTION_OPEN) return
         val target = Reconciler.Target(intent.getStringExtra("desk.origin").orEmpty(), intent.getStringExtra("desk.editspace").orEmpty(), intent.getStringExtra("desk.kind").orEmpty(), intent.getStringExtra("desk.id").orEmpty())
         val store = DeskApp.store(this)
@@ -89,6 +94,17 @@ private fun App(openAgent: String? = null) {
         nav.push(Route.Agent(openAgent))
     }
     BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
+    // A sheep://pair link (Camera scan of sheep-pair's QR code) pairs from any screen.
+    val context = LocalContext.current
+    // Collected, not keyed on the link: clearing it must not cancel the pairing it started.
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        androidx.compose.runtime.snapshotFlow { store.pendingLink }.collect { link ->
+            if (link == null) return@collect
+            store.pendingLink = null
+            val error = store.pairLink(link)
+            android.widget.Toast.makeText(context, error ?: "Paired with ${store.hostLabel(store.gateway.origin)}", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     // testTags surface as resource-ids so headless uiautomator checks can find Compose nodes.
     Box(Modifier.fillMaxSize().background(Ink.Black).semantics { testTagsAsResourceId = true }) {
         if (store.link == Link.Unpaired) {

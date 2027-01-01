@@ -341,6 +341,70 @@ class DeskStore(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    // ---- pairing over the local network (LocalPairing.kt) ----
+
+    /** A sheep://pair link the Camera (or another app) opened us with; ConnectScreen takes it. */
+    var pendingLink by mutableStateOf<String?>(null)
+    var localBusy by mutableStateOf<String?>(null)
+        private set
+    var localError by mutableStateOf<String?>(null)
+    /** How long pairing keeps trying to reach the Mac before it gives up (the health probe only). */
+    var reachFor = 20_000L
+
+    val deviceID: String get() = prefs.getString("device.id", null) ?: java.util.UUID.randomUUID().toString().also { prefs.edit().putString("device.id", it).apply() }
+
+    /** Pairs from a QR link (or the typed code for a Nearby Mac). Returns null when paired, else why not. */
+    suspend fun pairLocal(lan: String, pin: String?, code: String, expectHost: String?, add: Boolean = false): String? {
+        val origin = lan.trim().trimEnd('/')
+        val view = gateway.at(origin)
+        val before = gateway.credentials.pin(origin)
+        val wasPaired = gateway.credentials.paired(origin)
+        localBusy = expectHost?.ifBlank { null } ?: Fleet.tag(origin); localError = null
+        // A pin stays once the Mac has handed over a pairing for it, whatever happens after.
+        fun undo() { if (!wasPaired && !gateway.credentials.paired(origin)) gateway.credentials.savePin(origin, before) }
+        try {
+            val key = pin ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ai.opencode.desk.net.LanTrust.learn(gateway.client, origin) }
+            gateway.credentials.savePin(origin, key)
+            // The health probe carries no proof, so retrying it spends none of the code's tries.
+            val deadline = System.currentTimeMillis() + reachFor
+            while (true) {
+                val why = runCatching { if (view.health()) null else "it didn't answer as expected" }.getOrElse { reason(it) }
+                if (why == null) break
+                if (why.startsWith("untrusted")) { undo(); return "${Fleet.tag(origin)} answered with a different key than the QR code's. Nothing was sent." }
+                if (System.currentTimeMillis() >= deadline) { undo(); return "Can't reach the Mac at ${Fleet.tag(origin)}: $why" }
+                kotlinx.coroutines.delay(1500)
+            }
+            val (status, body) = view.devicePair(deviceID, android.os.Build.MODEL ?: "Android", LocalPairing.proof(code, key, deviceID))
+            val answer = runCatching { ai.opencode.desk.net.json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject }.getOrNull()
+            fun field(name: String) = (answer?.get(name) as? kotlinx.serialization.json.JsonPrimitive)?.content
+            LocalPairing.explain(status, field("error"))?.let { undo(); return it }
+            val host = field("host") ?: ""
+            if (!expectHost.isNullOrBlank() && host != expectHost) { gateway.credentials.forget(origin); return "That Mac says it is \"$host\", not \"$expectHost\". Nothing was kept." }
+            if (!gateway.credentials.paired(origin)) { undo(); return "The Mac didn't hand over a pairing." }
+            if (add) { gateway.credentials.touch(origin); nudges.tryEmit(Unit) } else switchOrigin(origin)
+            return null
+        } catch (e: kotlinx.coroutines.CancellationException) { undo(); throw e
+        } catch (e: Exception) { undo(); return "Can't reach the Mac at ${Fleet.tag(origin)}: ${reason(e)}"
+        } finally { localBusy = null }
+    }
+
+    suspend fun pairLink(link: String): String? {
+        val parsed = LocalPairing.parse(link) ?: return "That isn't a Sheep pairing link."
+        val code = parsed.code ?: return "That link has no code. Type the code sheep-pair shows."
+        return pairLocal(parsed.lan, parsed.pin, code, parsed.host, add = false).also { localError = it }
+    }
+
+    private fun reason(e: Throwable): String {
+        var t: Throwable? = e
+        while (t != null) { if (t.message?.contains("untrusted key") == true) return "untrusted key"; t = t.cause }
+        return when (e) {
+            is java.net.UnknownHostException -> "this network doesn't know that name (${e.message})"
+            is java.net.ConnectException -> "the connection was refused or has no route (${e.message})"
+            is java.net.SocketTimeoutException -> "no answer in time"
+            else -> e.message ?: e.javaClass.simpleName
+        }
+    }
+
     // Pair one more host for this profile without leaving the current one (multi-host Work Desk).
     suspend fun addHost(origin: String, code: String, access: AccessToken?): String? {
         val view = gateway.at(origin)

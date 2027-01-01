@@ -54,7 +54,8 @@ class Gateway private constructor(private val prefs: android.content.SharedPrefe
             // Every credential is scoped to the exact origin it was issued for.
             val credentials = Credentials(kv(prefs), kv(secrets))
             val diagnostics = ai.opencode.desk.Diagnostics()
-            val client = OkHttpClient.Builder()
+            val trust = LanTrust { hostPort -> credentials.pinAt(hostPort) }
+            val client = trust.install(OkHttpClient.Builder())
                 .cookieJar(CookieStore(credentials))
                 .eventListenerFactory(diagnostics.factory)
                 // The token is chosen by the request's own origin, so a multi-host fleet never sends one host's secret to another.
@@ -114,6 +115,16 @@ class Gateway private constructor(private val prefs: android.content.SharedPrefe
             Access.check(response)
             // 303 + Set-Cookie is success; the jar captured the cookie.
             (response.code == 303 && paired).also { if (it) credentials.touch(origin) }
+        }
+    }
+
+    /** The LAN front's pairing: the proof only, never the code. Returns the status and JSON body. */
+    suspend fun devicePair(device: String, name: String, proof: String): Pair<Int, String> = withContext(Dispatchers.IO) {
+        val body = kotlinx.serialization.json.buildJsonObject {
+            put("device", kotlinx.serialization.json.JsonPrimitive(device)); put("name", kotlinx.serialization.json.JsonPrimitive(name)); put("proof", kotlinx.serialization.json.JsonPrimitive(proof))
+        }.toString()
+        client.newCall(Request.Builder().url(url("/__es/device-pair")).header("Origin", origin).post(body.toRequestBody(JSON)).build()).execute().use { response ->
+            (response.code to response.body?.string().orEmpty()).also { if (response.code == 200 && paired) credentials.touch(origin) }
         }
     }
 

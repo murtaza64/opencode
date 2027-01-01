@@ -1,6 +1,7 @@
 package ai.opencode.desk.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,7 +45,7 @@ fun ConnectScreen(store: DeskStore, add: Boolean = false, onDone: () -> Unit = {
     var busy by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     Column(
-        Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(24.dp),
+        Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -56,7 +57,7 @@ fun ConnectScreen(store: DeskStore, add: Boolean = false, onDone: () -> Unit = {
         Spacer(Modifier.height(4.dp))
         Text(if (add) "Add another host to this profile. Its agents and decisions join the same Desk; each send names its host." else "Pair this phone with the gateway running on your Mac.", style = MaterialTheme.typography.bodyMedium)
         if (add) Label("← back", color = Ink.Blue, modifier = Modifier.clickable(onClick = onDone).padding(vertical = 4.dp).testTag("back"))
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(20.dp))
         // Hosts this phone is already paired to: one tap switches without a code.
         val saved = store.gateway.savedOrigins.filter { store.gateway.credentials.paired(it) }
         if (saved.isNotEmpty() && !add) {
@@ -66,6 +67,40 @@ fun ConnectScreen(store: DeskStore, add: Boolean = false, onDone: () -> Unit = {
             }
             Spacer(Modifier.height(16.dp))
         }
+        // Pair over this Wi-Fi: sheep-pair on the Mac opens a window, advertises it and shows a QR code.
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val nearby = androidx.compose.runtime.remember { ai.opencode.desk.Nearby(context) }
+        androidx.compose.runtime.DisposableEffect(Unit) { nearby.start(); onDispose { nearby.stop() } }
+        var picked by rememberSaveable { mutableStateOf<String?>(null) }
+        var shortCode by rememberSaveable { mutableStateOf("") }
+        Label("on this wi-fi")
+        Text("On the Mac, run sheep-pair. Scan its QR code with the Camera, or pick the Mac here and type the code it shows.", style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(8.dp))
+        store.localBusy?.let { Text("Pairing with $it…", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("local-busy")) }
+        if (nearby.macs.isEmpty()) Text("Looking for a Mac running sheep-pair…", style = MaterialTheme.typography.bodyMedium, color = Ink.Muted)
+        nearby.macs.forEach { mac ->
+            Text((if (picked == mac.lan) "● " else "") + mac.label, style = MaterialTheme.typography.bodyLarge, color = Ink.Blue,
+                modifier = Modifier.fillMaxWidth().clickable { picked = mac.lan; shortCode = ""; store.localError = null }.padding(vertical = 8.dp).testTag("nearby-${mac.host}"))
+        }
+        nearby.macs.firstOrNull { it.lan == picked }?.let { mac ->
+            OutlinedTextField(
+                value = shortCode, onValueChange = { shortCode = it }, singleLine = true,
+                label = { Text("Code shown on ${mac.label}") }, modifier = Modifier.fillMaxWidth().testTag("pair-code"),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false),
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                enabled = store.localBusy == null && ai.opencode.desk.LocalPairing.normalize(shortCode).length >= 10,
+                modifier = Modifier.fillMaxWidth().testTag("pair-nearby"),
+                onClick = { scope.launch { store.localError = store.pairLocal(mac.lan, null, shortCode, mac.host, add = add); if (store.localError == null && add) onDone() } },
+            ) { Text(if (store.localBusy != null) "Pairing…" else "Pair with ${mac.label}") }
+        }
+        store.localError?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, color = Ink.Red, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("pair-local-error"))
+        }
+        Spacer(Modifier.height(24.dp))
+        Label("or by address")
         OutlinedTextField(
             value = origin, onValueChange = { origin = it }, singleLine = true,
             label = { Text("Gateway") }, modifier = Modifier.fillMaxWidth().testTag("origin"),
